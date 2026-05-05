@@ -25,6 +25,9 @@ jobs:
         run: |
           make format
           git diff --exit-code
+      - name: Format napi bindings
+        working-directory: ./bindings/napi
+        run: cargo fmt -- --check
       - name: Format uniffi bindings
         working-directory: ./bindings/uniffi
         run: cargo fmt -- --check

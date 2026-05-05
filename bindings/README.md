@@ -1,6 +1,6 @@
 # Language bindings for RGB Lib
 
-Bindings for other languages are generated using either [uniffi] or [c-ffi].
+Bindings for other languages are generated using either [uniffi], [c-ffi], or [napi].
 
 See each project's documentation for more details.
 
@@ -13,7 +13,7 @@ These are the officially supported languages:
 | C        | c-ffi  | Linux, macOS, Windows | [c-ffi]          |
 | C++      | c-ffi  | Linux, macOS, Windows | [c-ffi]          |
 | Kotlin   | uniffi | android               | [rgb-lib-kotlin] |
-| Node.js  | c-ffi  | Linux, macOS, Windows | [rgb-lib-nodejs] |
+| Node.js  | napi   | Linux, macOS, Windows | [rgb-lib-nodejs] |
 | Python   | uniffi | Linux, macOS, Windows | [rgb-lib-python] |
 | Swift    | uniffi | iOS, macOS            | [rgb-lib-swift]  |
 
@@ -37,3 +37,4 @@ These are the unofficially supported languages:
 [rgb-lib-c-sharp]: https://github.com/UTEXO-Protocol/rgb-lib-c-sharp
 [c-ffi]: c-ffi/
 [uniffi]: uniffi/
+[napi]: napi/

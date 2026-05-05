@@ -36,6 +36,9 @@ jobs:
       - name: Lint c-ffi bindings
         working-directory: ./bindings/c-ffi
         run: cargo clippy
+      - name: Lint napi bindings
+        working-directory: ./bindings/napi
+        run: cargo clippy
       - name: Lint uniffi bindings
         working-directory: ./bindings/uniffi
         run: cargo clippy

@@ -1,0 +1,52 @@
+[package]
+name = "rgb-lib-napi"
+version = "0.1.0"
+authors = [
+    "Zoe Faltibà <zoefaltiba@gmail.com>",
+    "Nicola Busanello <nicola.busanello@gmail.com>",
+]
+edition = "2024"
+rust-version = "1.98.0"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+napi = { version = "3", default-features = false, features = [
+    "napi9",
+    "serde-json",
+    "tokio_rt",
+] }
+napi-derive = { version = "3", default-features = false, features = [
+    "strict",
+    "type-def",
+] }
+rgb-lib = { version = "0.3.0-beta.8", path = "../../", features = [
+    "bitcoind",
+    "electrum",
+    "esplora",
+] }
+serde = { version = "1.0", default-features = false }
+serde_json = { version = "1.0", default-features = false }
+tokio = { version = "1", default-features = false, features = ["sync"] }
+
+[build-dependencies]
+napi-build = { version = "2", default-features = false }
+
+[profile.release]
+# make overflow bugs fail loudly instead of producing wrong amounts, as rgb-lib does
+overflow-checks = true
+
+[workspace]
+
+[features]
+default = ["camel_case", "dyn-symbols"]
+all = ["camel_case"]
+camel_case = ["rgb-lib/camel_case"]
+# look the Node-API symbols up at runtime in the host executable (napi-rs's
+# default), instead of leaving them for the dynamic linker to resolve when the
+# addon is loaded. The lookup can't find them when the runtime is embedded as a
+# library, as Bare is in mobile apps (bare-kit), so the Bare package builds
+# without it. On Windows (MSVC) napi-rs always looks them up at runtime
+dyn-symbols = ["napi/dyn-symbols"]
+
