@@ -172,7 +172,7 @@ impl From<DbReservedTxo> for Outpoint {
     fn from(x: DbReservedTxo) -> Outpoint {
         Outpoint {
             txid: x.txid,
-            vout: x.vout,
+            vout: u32::try_from(x.vout).expect("DB should contain a valid vout"),
         }
     }
 }
@@ -182,7 +182,7 @@ impl From<DbTxo> for Outpoint {
     fn from(x: DbTxo) -> Outpoint {
         Outpoint {
             txid: x.txid,
-            vout: x.vout,
+            vout: u32::try_from(x.vout).expect("DB should contain a valid vout"),
         }
     }
 }

@@ -1,4 +1,5 @@
 mod bdk;
+pub(crate) mod dump;
 pub(crate) mod entities;
 pub(crate) mod rgb;
 
@@ -13,6 +14,27 @@ use crate::database::entities::{
 
 /// Max number of values bound in a single `IN (...)` clause, well below SQLite's variable limit.
 const SQL_IN_CHUNK_SIZE: usize = 500;
+
+/// Convert a database integer to `u32`, failing on values the type cannot represent.
+pub(crate) fn u32_from_db(value: i64, what: &str) -> Result<u32, Error> {
+    u32::try_from(value).map_err(|_| Error::Internal {
+        details: format!("corrupted data: {what} out of range ({value})"),
+    })
+}
+
+/// Convert a database integer to `u16`, failing on values the type cannot represent.
+pub(crate) fn u16_from_db(value: i32, what: &str) -> Result<u16, Error> {
+    u16::try_from(value).map_err(|_| Error::Internal {
+        details: format!("corrupted RGB data: {what} out of range ({value})"),
+    })
+}
+
+/// Convert a database integer to `u8`, failing on values the type cannot represent.
+pub(crate) fn u8_from_db(value: i16, what: &str) -> Result<u8, Error> {
+    u8::try_from(value).map_err(|_| Error::Internal {
+        details: format!("corrupted data: {what} out of range ({value})"),
+    })
+}
 
 /// Run `query` on chunks of `idxs` (to be used in an `IN (...)` clause) and collect the results.
 fn select_in_chunks<T>(
@@ -264,7 +286,7 @@ impl DbTxo {
     pub(crate) fn outpoint(&self) -> Outpoint {
         Outpoint {
             txid: self.txid.to_string(),
-            vout: self.vout,
+            vout: u32::try_from(self.vout).expect("DB should contain a valid vout"),
         }
     }
 
@@ -320,7 +342,7 @@ impl From<LocalOutput> for DbTxoActMod {
         DbTxoActMod {
             idx: ActiveValue::NotSet,
             txid: ActiveValue::Set(x.outpoint.txid.to_string()),
-            vout: ActiveValue::Set(x.outpoint.vout),
+            vout: ActiveValue::Set(i64::from(x.outpoint.vout)),
             btc_amount: ActiveValue::Set(x.txout.value.to_sat().to_string()),
             spent: ActiveValue::Set(x.is_spent),
             exists: ActiveValue::Set(true),
@@ -568,7 +590,7 @@ impl DbTxn {
                 // insert skipped due to ON CONFLICT DO NOTHING -> fetch existing record's idx
                 let existing = self.get_txo(&Outpoint {
                     txid: txo.txid.unwrap(),
-                    vout: txo.vout.unwrap(),
+                    vout: u32_from_db(txo.vout.unwrap(), "vout")?,
                 })?;
                 match existing {
                     Some(record) => record.idx,
@@ -1502,8 +1524,9 @@ impl DbTxn {
                     !bt.failed()
                 })
                 .count() as u32;
+            let quota = u32_from_db(invoice.quota, "invoice quota")?;
             *pending_blinded_utxos.entry(unblinded_utxo).or_insert(0) +=
-                invoice.quota.saturating_sub(received);
+                quota.saturating_sub(received);
         }
 
         utxos

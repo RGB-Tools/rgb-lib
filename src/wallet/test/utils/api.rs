@@ -813,7 +813,7 @@ pub(crate) trait OfflineSigParty {
             let outpoint = unspent.utxo.outpoint;
             let db_txo = db_txos
                 .iter()
-                .find(|t| t.txid == outpoint.txid && t.vout == outpoint.vout)
+                .find(|t| t.txid == outpoint.txid && t.vout == i64::from(outpoint.vout))
                 .unwrap();
             let txo_pending_blind_transfers = pending_blind_transfers.iter().filter(|t| {
                 if let Some(txo) = &t.receive_utxo {

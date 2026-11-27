@@ -432,7 +432,7 @@ fn begin_reservation_interactions() {
     );
     let reserved_set: HashSet<(String, u32)> = reservations
         .iter()
-        .map(|r| (r.txid.clone(), r.vout))
+        .map(|r| (r.txid.clone(), u32::try_from(r.vout).unwrap()))
         .collect();
     assert_eq!(reserved_set, psbt_inputs);
 
@@ -462,7 +462,7 @@ fn begin_reservation_interactions() {
     let reserved_set: HashSet<(String, u32)> = party
         .db_reserved_txos()
         .iter()
-        .map(|r| (r.txid.clone(), r.vout))
+        .map(|r| (r.txid.clone(), u32::try_from(r.vout).unwrap()))
         .collect();
     assert_eq!(reserved_set.len(), 1);
 

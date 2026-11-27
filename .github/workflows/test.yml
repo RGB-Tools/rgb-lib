@@ -29,6 +29,9 @@ jobs:
           host=$(rustc -Vv | grep host | sed 's/host: //')
           curl -fsSL $LLVM_COV_RELEASES/latest/download/cargo-llvm-cov-$host.tar.gz | tar xzf - -C "$HOME/.cargo/bin"
       - name: Test with all features and generate coverage report
+        env:
+          RGB_LIB_POSTGRES_URL: postgres://rgb@localhost:55432/rgbwallet
+          PGPASSWORD: rgb
         run: ./tests/coverage.sh --ci
       - name: Store the coverage report
         uses: actions/upload-artifact@v7

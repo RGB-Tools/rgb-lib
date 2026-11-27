@@ -9,10 +9,23 @@ use super::*;
 // ────────────────────────────────────────────────────────────
 
 /// Supported database types.
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub enum DatabaseType {
     /// A SQLite database
     Sqlite,
+    /// A PostgreSQL database, in its own schema
+    #[cfg(feature = "postgres")]
+    Postgres(PostgresConfig),
+}
+
+/// Settings for [`DatabaseType::Postgres`].
+#[cfg(feature = "postgres")]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct PostgresConfig {
+    /// Connection string, e.g. `postgres://user@localhost:5432/rgb`
+    pub url: String,
+    /// Schema for the wallet's tables, created if missing
+    pub schema: String,
 }
 
 /// Data that defines a [`Wallet`].
@@ -576,7 +589,7 @@ impl AssetNIA {
             ticker: asset.ticker.clone().unwrap(),
             name: asset.name.clone(),
             details: asset.details.clone(),
-            precision: asset.precision,
+            precision: crate::database::u8_from_db(asset.precision, "precision")?,
             issued_supply: initial_supply,
             timestamp: asset.timestamp,
             added_at: asset.added_at,
@@ -649,7 +662,7 @@ impl AssetUDA {
             details: asset.details.clone(),
             ticker: asset.ticker.clone().unwrap(),
             name: asset.name.clone(),
-            precision: asset.precision,
+            precision: crate::database::u8_from_db(asset.precision, "precision")?,
             timestamp: asset.timestamp,
             added_at: asset.added_at,
             balance,
@@ -719,7 +732,7 @@ impl AssetCFA {
             asset_id: asset.id.clone(),
             name: asset.name.clone(),
             details: asset.details.clone(),
-            precision: asset.precision,
+            precision: crate::database::u8_from_db(asset.precision, "precision")?,
             issued_supply: initial_supply,
             timestamp: asset.timestamp,
             added_at: asset.added_at,
@@ -805,7 +818,7 @@ impl AssetIFA {
             ticker: asset.ticker.clone().unwrap(),
             name: asset.name.clone(),
             details: asset.details.clone(),
-            precision: asset.precision,
+            precision: crate::database::u8_from_db(asset.precision, "precision")?,
             initial_supply,
             max_supply,
             known_circulating_supply,
@@ -892,7 +905,7 @@ impl AssetBFA {
             ticker: asset.ticker.clone().unwrap(),
             name: asset.name.clone(),
             details: asset.details.clone(),
-            precision: asset.precision,
+            precision: crate::database::u8_from_db(asset.precision, "precision")?,
             known_circulating_supply,
             timestamp: asset.timestamp,
             added_at: asset.added_at,

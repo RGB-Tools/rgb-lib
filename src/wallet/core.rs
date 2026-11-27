@@ -23,6 +23,40 @@ pub(crate) const ASSETS_DIR: &str = "assets";
 pub(crate) const MEDIA_DIR: &str = "media_files";
 
 pub(crate) const WALLET_MANIFEST_FILE: &str = "wallet_manifest.json";
+pub(crate) const DATABASE_MARKER_FILE: &str = "database.json";
+
+/// The database a wallet directory belongs to, for wallets without a manifest (multisig).
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+pub(crate) struct DatabaseMarker {
+    pub(crate) database_type: DatabaseType,
+}
+
+impl DatabaseMarker {
+    /// Record the database, or fail if the directory was opened with a different one.
+    pub(crate) fn check_and_write(
+        wallet_dir: &Path,
+        database_type: &DatabaseType,
+    ) -> Result<(), Error> {
+        let path = wallet_dir.join(DATABASE_MARKER_FILE);
+        if path.exists() {
+            let json = fs::read_to_string(&path)?;
+            let marker: Self = serde_json::from_str(&json).map_err(InternalError::from)?;
+            if &marker.database_type != database_type {
+                return Err(Error::WalletSettingMismatch {
+                    setting: "database_type".to_string(),
+                    expected: format!("{:?}", marker.database_type),
+                    provided: format!("{:?}", database_type),
+                });
+            }
+            return Ok(());
+        }
+        let json = serde_json::to_string_pretty(&Self {
+            database_type: database_type.clone(),
+        })
+        .map_err(InternalError::from)?;
+        atomic_write(&path, json.as_bytes())
+    }
+}
 pub(crate) const WALLET_MANIFEST_VERSION: u8 = 1;
 
 // Only the version field, so an unsupported manifest reports its version instead of failing to
@@ -152,6 +186,7 @@ impl WalletManifest {
             account_xpub_vanilla,
             address_reuse_vanilla,
             address_reuse_colored_auto,
+            database_type,
         );
         Ok(())
     }
@@ -304,7 +339,18 @@ pub(crate) fn db_exists(wallet_dir: &Path) -> bool {
     wallet_dir.join(RGB_LIB_DB_NAME).exists()
 }
 
-pub(crate) fn setup_db<P: AsRef<Path>>(wallet_dir: P) -> Result<RgbLibDatabase, Error> {
+pub(crate) fn setup_db<P: AsRef<Path>>(
+    wallet_dir: P,
+    database_type: &DatabaseType,
+) -> Result<RgbLibDatabase, Error> {
+    match database_type {
+        DatabaseType::Sqlite => setup_sqlite_db(wallet_dir),
+        #[cfg(feature = "postgres")]
+        DatabaseType::Postgres(config) => setup_postgres_db(config, wallet_dir.as_ref()),
+    }
+}
+
+fn setup_sqlite_db<P: AsRef<Path>>(wallet_dir: P) -> Result<RgbLibDatabase, Error> {
     let db_path = wallet_dir.as_ref().join(RGB_LIB_DB_NAME);
     let display_db_path = adjust_canonicalization(db_path);
     let connection_string = format!("sqlite:{display_db_path}?mode=rwc");
@@ -323,6 +369,11 @@ pub(crate) fn setup_db<P: AsRef<Path>>(wallet_dir: P) -> Result<RgbLibDatabase, 
         rename_legacy_consignment_files(wallet_dir.as_ref())?;
     }
     block_on(Migrator::up(&connection, None))?;
+    // a restored Postgres backup leaves its logical dump in the wallet directory
+    let dump_path = wallet_dir.as_ref().join(crate::database::dump::DUMP_FILE);
+    if dump_path.exists() {
+        fs::remove_file(dump_path)?;
+    }
     Ok(RgbLibDatabase::new(connection))
 }
 
@@ -394,6 +445,106 @@ fn rename_files(dir: &Path, new_path: impl Fn(&Path) -> Option<PathBuf>) -> Resu
         sync_dir(dir)?;
     }
     Ok(())
+}
+
+/// Set up the wallet database in its own Postgres schema. The single pooled connection holds a
+/// session advisory lock, so a wallet has one writer: BDK and RGB updates cannot interleave.
+#[cfg(feature = "postgres")]
+fn setup_postgres_db(config: &PostgresConfig, wallet_dir: &Path) -> Result<RgbLibDatabase, Error> {
+    let schema = &config.schema;
+    if config.url.trim().is_empty() {
+        return Err(Error::InvalidPostgresConfig {
+            details: "empty connection url".to_string(),
+        });
+    }
+    let parsed_url = url::Url::parse(&config.url).map_err(|e| Error::InvalidPostgresConfig {
+        details: format!("invalid connection url: {e}"),
+    })?;
+    if parsed_url.password().is_some()
+        || parsed_url
+            .query_pairs()
+            .any(|(key, _)| key.eq_ignore_ascii_case("password"))
+    {
+        return Err(Error::InvalidPostgresConfig {
+            details: "the connection url must not contain a password; use PGPASSWORD or .pgpass"
+                .to_string(),
+        });
+    }
+    if schema.is_empty()
+        || schema.len() > 63
+        || !schema
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
+        return Err(Error::InvalidPostgresConfig {
+            details: format!("invalid schema name: {schema}"),
+        });
+    }
+    let mut opt = ConnectOptions::new(config.url.clone());
+    opt.sqlx_logging(false)
+        .set_schema_search_path(schema.clone())
+        .map_sqlx_postgres_pool_opts(|opts| {
+            // one connection holds the session lock, and never times out
+            opts.max_connections(1)
+                .idle_timeout(None)
+                .max_lifetime(None)
+        });
+    let connection = block_on(Database::connect(opt))?;
+    // let the server drop a dead client's session (and its lock) within a minute
+    for setting in [
+        "SET tcp_keepalives_idle = 60",
+        "SET tcp_keepalives_interval = 10",
+        "SET tcp_keepalives_count = 3",
+    ] {
+        block_on(connection.execute_unprepared(setting))?;
+    }
+    if !try_advisory_lock(&connection, schema)? {
+        return Err(Error::WalletInUse {
+            schema: schema.clone(),
+        });
+    }
+    let schema_exists = block_on(connection.query_one_raw(Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        "SELECT 1 AS present FROM pg_namespace WHERE nspname = $1",
+        [schema.clone().into()],
+    )))?;
+    if schema_exists.is_none() {
+        block_on(connection.execute_unprepared(&format!("CREATE SCHEMA \"{schema}\"")))?;
+    }
+    block_on(Migrator::up(&connection, None))?;
+    let database = RgbLibDatabase::new(connection);
+    import_database_dump(&database, wallet_dir)?;
+    Ok(database)
+}
+
+/// Restore a logical dump left in the wallet directory by a restored backup.
+#[cfg(feature = "postgres")]
+fn import_database_dump(database: &RgbLibDatabase, wallet_dir: &Path) -> Result<(), Error> {
+    let path = wallet_dir.join(crate::database::dump::DUMP_FILE);
+    if !path.exists() {
+        return Ok(());
+    }
+    let json = fs::read(&path)?;
+    let dump: serde_json::Value = serde_json::from_slice(&json).map_err(InternalError::from)?;
+    let txn = database.begin_transaction()?;
+    crate::database::dump::restore(&txn, &dump)?;
+    txn.commit()?;
+    fs::remove_file(path)?;
+    Ok(())
+}
+#[cfg(feature = "postgres")]
+fn try_advisory_lock(connection: &DatabaseConnection, schema: &str) -> Result<bool, Error> {
+    let digest = Sha256::digest(schema.as_bytes());
+    let key = i64::from_be_bytes(digest[..8].try_into().expect("8 bytes"));
+    let row = block_on(connection.query_one_raw(Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        "SELECT pg_try_advisory_lock($1) AS locked",
+        [key.into()],
+    )))?;
+    let row = row.ok_or_else(|| Error::Database {
+        details: "advisory lock query returned no row".to_string(),
+    })?;
+    Ok(row.try_get("", "locked")?)
 }
 
 /// Import the BDK data of a wallet created before the changeset moved into the rgb-lib DB.

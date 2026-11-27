@@ -22,10 +22,18 @@
 //! RGB asset operations.
 //!
 //! ## Database
-//! A SQLite database is used to persist data to disk, including the BDK wallet data.
+//! By default a SQLite database is used to persist data to disk, including the BDK wallet data.
 //!
-//! Database support is designed in order to support multiple database backends. At the moment only
-//! SQLite is supported but adding more should be relatively easy.
+//! With the `postgres` feature, `DatabaseType::Postgres` stores the same data in a PostgreSQL
+//! schema dedicated to the wallet, created on the first open. The role needs `CREATE` on the
+//! database that first time; afterwards ownership of the schema is enough. Pass the password
+//! through `PGPASSWORD` or `.pgpass`, never in the connection URL: the URL is recorded in the
+//! wallet manifest.
+//!
+//! Media, consignments, transfer data and the manifest still live in the wallet directory.
+//! `backup` includes a logical dump of the database tables, so both SQLite and Postgres wallets
+//! can be restored with `restore_backup`. For operational backups, `pg_dump -n <schema>` is also
+//! supported.
 //!
 //! ## External services
 //! The library uses an external indexer to get information about the Bitcoin network.
@@ -474,6 +482,8 @@ use sea_orm::{
     QueryOrder, QueryResult, QuerySelect, TransactionTrait, TryGetError, TryGetable, TryIntoModel,
     sea_query::{Alias, Condition, Expr, ExprTrait, Func, OnConflict, SimpleExpr},
 };
+#[cfg(feature = "postgres")]
+use sea_orm::{ConnectionTrait, DbBackend, Statement};
 #[cfg(feature = "_online")]
 use sea_orm::{PaginatorTrait, RelationTrait, Select};
 #[cfg(feature = "wallet")]

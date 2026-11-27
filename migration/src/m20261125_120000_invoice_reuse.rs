@@ -12,7 +12,7 @@ impl MigrationTrait for Migration {
                     .table(Invoice::Table)
                     .if_not_exists()
                     .col(pk_auto(Invoice::Idx))
-                    .col(unsigned(Invoice::Quota))
+                    .col(big_integer(Invoice::Quota))
                     .col(string_null(Invoice::AssetId))
                     .col(big_integer(Invoice::Deadline))
                     .to_owned(),

@@ -11,10 +11,19 @@ impl EntityName for Entity {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, DeriveModel, DeriveActiveModel, Eq)]
+#[derive(
+    Clone,
+    Debug,
+    PartialEq,
+    DeriveModel,
+    DeriveActiveModel,
+    Eq,
+    serde::Serialize,
+    serde::Deserialize,
+)]
 pub struct Model {
     pub idx: i32,
-    pub quota: u32,
+    pub quota: i64,
     pub asset_id: Option<String>,
     pub deadline: i64,
 }

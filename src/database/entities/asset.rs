@@ -14,7 +14,16 @@ impl EntityName for Entity {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, DeriveModel, DeriveActiveModel, Eq)]
+#[derive(
+    Clone,
+    Debug,
+    PartialEq,
+    DeriveModel,
+    DeriveActiveModel,
+    Eq,
+    serde::Serialize,
+    serde::Deserialize,
+)]
 pub struct Model {
     pub idx: i32,
     pub media_idx: Option<i32>,
@@ -24,7 +33,7 @@ pub struct Model {
     pub details: Option<String>,
     pub initial_supply: String,
     pub name: String,
-    pub precision: u8,
+    pub precision: i16,
     pub ticker: Option<String>,
     pub timestamp: i64,
     pub max_supply: Option<String>,

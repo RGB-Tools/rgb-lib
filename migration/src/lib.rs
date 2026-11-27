@@ -1,5 +1,7 @@
 pub use sea_orm_migration::prelude::*;
 
+pub use sea_orm_migration::sea_orm::DbBackend;
+
 mod m20230608_071249_init_db;
 mod m20251017_074408_asset_update;
 mod m20251105_132121_asset_update;

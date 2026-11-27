@@ -24,6 +24,7 @@ rgb-lib = { version = "0.3.0-beta.7", path = "../../", features = [
     "bitcoind",
     "electrum",
     "esplora",
+    "postgres",
 ] }
 uniffi = { version = "0.32", default-features = false }
 

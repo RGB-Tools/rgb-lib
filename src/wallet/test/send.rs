@@ -6572,8 +6572,14 @@ fn min_confirmations_common(
     let (transfer, _, _) = party.get_test_transfer_sender(&txid);
     let (transfer_data, _) = party.get_test_transfer_data(&transfer);
     let (_, batch_transfer) = party.get_test_transfer_related(&transfer);
-    assert_eq!(rcv_batch_transfer.min_confirmations, min_confirmations);
-    assert_eq!(batch_transfer.min_confirmations, min_confirmations);
+    assert_eq!(
+        rcv_batch_transfer.min_confirmations,
+        i16::from(min_confirmations)
+    );
+    assert_eq!(
+        batch_transfer.min_confirmations,
+        i16::from(min_confirmations)
+    );
     assert_eq!(
         rcv_transfer_data.status,
         TransferStatus::WaitingCounterparty
@@ -6666,8 +6672,14 @@ fn min_confirmations_common(
     let (transfer, _, _) = party.get_test_transfer_sender(&txid);
     let (transfer_data, _) = party.get_test_transfer_data(&transfer);
     let (_, batch_transfer) = party.get_test_transfer_related(&transfer);
-    assert_eq!(rcv_batch_transfer.min_confirmations, min_confirmations);
-    assert_eq!(batch_transfer.min_confirmations, min_confirmations);
+    assert_eq!(
+        rcv_batch_transfer.min_confirmations,
+        i16::from(min_confirmations)
+    );
+    assert_eq!(
+        batch_transfer.min_confirmations,
+        i16::from(min_confirmations)
+    );
     assert_eq!(
         rcv_transfer_data.status,
         TransferStatus::WaitingCounterparty
@@ -8908,7 +8920,7 @@ fn pending_witness_txo() {
     assert!(rcv_txo.pending_witness);
     let rcv_outpoint = Outpoint {
         txid,
-        vout: rcv_txo.vout,
+        vout: u32::try_from(rcv_txo.vout).unwrap(),
     };
 
     // check the recipient still has the pending witness script
@@ -9025,7 +9037,7 @@ fn pending_witness_txo() {
     assert!(rcv_txo.pending_witness);
     let rcv_outpoint = Outpoint {
         txid,
-        vout: rcv_txo.vout,
+        vout: u32::try_from(rcv_txo.vout).unwrap(),
     };
 
     // check pending witness script has been deleted
@@ -9582,7 +9594,7 @@ fn allocations() {
             let outpoint = &u.utxo.outpoint;
             let db_txo = db_txos
                 .iter()
-                .find(|t| t.txid == outpoint.txid && t.vout == outpoint.vout)
+                .find(|t| t.txid == outpoint.txid && t.vout == i64::from(outpoint.vout))
                 .unwrap();
             let txo_colorings: Vec<&DbColoring> = db_colorings
                 .iter()

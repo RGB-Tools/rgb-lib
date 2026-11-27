@@ -1720,7 +1720,7 @@ pub trait WalletOffline: WalletBackup {
             status: ActiveValue::Set(TransferStatus::WaitingCounterparty),
             expiration: ActiveValue::Set(Some(receive_data_internal.expiration_timestamp)),
             created_at: ActiveValue::Set(receive_data_internal.created_at),
-            min_confirmations: ActiveValue::Set(min_confirmations),
+            min_confirmations: ActiveValue::Set(i16::from(min_confirmations)),
             incoming: ActiveValue::Set(true),
             operation_secret_key: ActiveValue::Set(Some(
                 receive_data_internal.operation_secret_key.clone(),
@@ -1750,7 +1750,7 @@ pub trait WalletOffline: WalletBackup {
         // a reusable invoice keeps receiving transfers after this first one, until it expires
         let invoice_idx = match receive_data_internal.invoice_deadline {
             Some(deadline) => Some(txn.set_invoice(DbInvoiceActMod {
-                quota: ActiveValue::Set(receive_data_internal.quota),
+                quota: ActiveValue::Set(i64::from(receive_data_internal.quota)),
                 asset_id: ActiveValue::Set(receive_data_internal.asset_id.clone()),
                 deadline: ActiveValue::Set(deadline),
                 ..Default::default()
@@ -2020,7 +2020,7 @@ pub trait WalletOffline: WalletBackup {
                 let tokens = txn.iter_tokens()?;
                 let token_medias = txn.iter_token_medias()?;
                 if let Some(token_light) =
-                    self.get_asset_token(asset.idx, &medias, &tokens, &token_medias)
+                    self.get_asset_token(asset.idx, &medias, &tokens, &token_medias)?
                 {
                     let mut token = Token {
                         index: token_light.index,
@@ -2057,7 +2057,7 @@ pub trait WalletOffline: WalletBackup {
             known_circulating_supply,
             timestamp: asset.timestamp,
             name: asset.name,
-            precision: asset.precision,
+            precision: crate::database::u8_from_db(asset.precision, "precision")?,
             ticker: asset.ticker,
             details: asset.details,
             token,
@@ -2081,7 +2081,7 @@ pub trait WalletOffline: WalletBackup {
         txn.set_token_media(DbTokenMediaActMod {
             token_idx: ActiveValue::Set(token_idx),
             media_idx: ActiveValue::Set(media_idx),
-            attachment_id: ActiveValue::Set(attachment_id),
+            attachment_id: ActiveValue::Set(attachment_id.map(i16::from)),
             ..Default::default()
         })?;
 
@@ -2107,7 +2107,7 @@ pub trait WalletOffline: WalletBackup {
                 asset_data.known_circulating_supply.map(|s| s.to_string()),
             ),
             name: ActiveValue::Set(asset_data.name.clone()),
-            precision: ActiveValue::Set(asset_data.precision),
+            precision: ActiveValue::Set(i16::from(asset_data.precision)),
             ticker: ActiveValue::Set(asset_data.ticker.clone()),
             timestamp: ActiveValue::Set(asset_data.timestamp),
             bridge_location: ActiveValue::Set(asset_data.bridge_location.clone()),
@@ -2121,7 +2121,7 @@ pub trait WalletOffline: WalletBackup {
         if let Some(ref token) = asset_data.token {
             let db_token = DbTokenActMod {
                 asset_idx: ActiveValue::Set(idx),
-                index: ActiveValue::Set(token.index),
+                index: ActiveValue::Set(i64::from(token.index)),
                 ticker: ActiveValue::Set(token.ticker.clone()),
                 name: ActiveValue::Set(token.name.clone()),
                 details: ActiveValue::Set(token.details.clone()),
@@ -2160,37 +2160,48 @@ pub trait WalletOffline: WalletBackup {
         medias: &[DbMedia],
         tokens: &[DbToken],
         token_medias: &[DbTokenMedia],
-    ) -> Option<TokenLight> {
-        if let Some(db_token) = tokens.iter().find(|t| t.asset_idx == asset_idx) {
-            let mut media = None;
-            let mut attachments = HashMap::new();
-            let media_dir = self.media_dir();
-            token_medias
-                .iter()
-                .filter(|tm| tm.token_idx == db_token.idx)
-                .for_each(|tm| {
-                    let db_media = medias.iter().find(|m| m.idx == tm.media_idx).unwrap();
-                    let media_tkn = Media::from_db_media(db_media, &media_dir);
-                    if let Some(attachment_id) = tm.attachment_id {
-                        attachments.insert(attachment_id, media_tkn);
-                    } else {
-                        media = Some(media_tkn);
-                    }
-                });
-
-            Some(TokenLight {
-                index: db_token.index,
-                ticker: db_token.ticker.clone(),
-                name: db_token.name.clone(),
-                details: db_token.details.clone(),
-                embedded_media: db_token.embedded_media,
-                media,
-                attachments,
-                reserves: db_token.reserves,
-            })
-        } else {
-            None
+    ) -> Result<Option<TokenLight>, Error> {
+        let Some(db_token) = tokens.iter().find(|t| t.asset_idx == asset_idx) else {
+            return Ok(None);
+        };
+        let mut media = None;
+        let mut attachments = HashMap::new();
+        let media_dir = self.media_dir();
+        for tm in token_medias
+            .iter()
+            .filter(|tm| tm.token_idx == db_token.idx)
+        {
+            let db_media = medias.iter().find(|m| m.idx == tm.media_idx).unwrap();
+            let media_tkn = Media::from_db_media(db_media, &media_dir);
+            if let Some(attachment_id) = tm.attachment_id {
+                attachments.insert(
+                    u8::try_from(attachment_id).map_err(|_| Error::Internal {
+                        details: format!(
+                            "corrupted data: attachment id out of range ({attachment_id})"
+                        ),
+                    })?,
+                    media_tkn,
+                );
+            } else {
+                media = Some(media_tkn);
+            }
         }
+
+        Ok(Some(TokenLight {
+            index: u32::try_from(db_token.index).map_err(|_| Error::Internal {
+                details: format!(
+                    "corrupted data: token index out of range ({})",
+                    db_token.index
+                ),
+            })?,
+            ticker: db_token.ticker.clone(),
+            name: db_token.name.clone(),
+            details: db_token.details.clone(),
+            embedded_media: db_token.embedded_media,
+            media,
+            attachments,
+            reserves: db_token.reserves,
+        }))
     }
 
     fn get_asset_medias(
@@ -2694,7 +2705,7 @@ pub trait WalletOffline: WalletBackup {
                                         &medias.clone().unwrap(),
                                         &tokens,
                                         &token_medias,
-                                    ),
+                                    )?,
                                     transfers.clone(),
                                     asset_transfers.clone(),
                                     batch_transfers.clone(),
@@ -3015,7 +3026,7 @@ pub trait WalletOffline: WalletBackup {
             Some(RecipientTypeFull::Witness { vout }) => coloring_info
                 .receive_candidates
                 .iter()
-                .filter(|t| t.vout == vout.unwrap())
+                .filter(|t| t.vout == i64::from(vout.unwrap()))
                 .min_by_key(|t| t.idx)
                 .map(|t| t.outpoint()),
             _ => None,

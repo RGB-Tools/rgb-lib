@@ -102,7 +102,7 @@ async fn load_changeset(connection: &DatabaseTransaction) -> Result<ChangeSet, E
     for row in BdkWalletLockedOutpoint::find().all(connection).await? {
         let outpoint = OutPoint::new(
             Txid::from_str(&row.txid).map_err(InternalError::from)?,
-            row.vout,
+            super::u32_from_db(row.vout, "vout")?,
         );
         changeset.locked_outpoints.outpoints.insert(outpoint, true);
     }
@@ -110,10 +110,10 @@ async fn load_changeset(connection: &DatabaseTransaction) -> Result<ChangeSet, E
     // local chain
     for row in BdkBlock::find().all(connection).await? {
         let hash = BlockHash::from_str(&row.block_hash).map_err(InternalError::from)?;
-        changeset
-            .local_chain
-            .blocks
-            .insert(row.block_height, Some(hash));
+        changeset.local_chain.blocks.insert(
+            super::u32_from_db(row.block_height, "block height")?,
+            Some(hash),
+        );
     }
 
     // tx graph
@@ -144,7 +144,7 @@ async fn load_changeset(connection: &DatabaseTransaction) -> Result<ChangeSet, E
     for row in BdkTxout::find().all(connection).await? {
         let outpoint = OutPoint::new(
             Txid::from_str(&row.txid).map_err(InternalError::from)?,
-            row.vout,
+            super::u32_from_db(row.vout, "vout")?,
         );
         changeset.tx_graph.txouts.insert(
             outpoint,
@@ -160,7 +160,7 @@ async fn load_changeset(connection: &DatabaseTransaction) -> Result<ChangeSet, E
         changeset.tx_graph.anchors.insert((
             ConfirmationBlockTime {
                 block_id: BlockId {
-                    height: row.block_height,
+                    height: super::u32_from_db(row.block_height, "block height")?,
                     hash,
                 },
                 confirmation_time: row.confirmation_time.parse().map_err(InternalError::from)?,
@@ -173,10 +173,10 @@ async fn load_changeset(connection: &DatabaseTransaction) -> Result<ChangeSet, E
     for row in BdkDescriptorLastRevealed::find().all(connection).await? {
         let descriptor_id =
             DescriptorId::from_str(&row.descriptor_id).map_err(InternalError::from)?;
-        changeset
-            .indexer
-            .last_revealed
-            .insert(descriptor_id, row.last_revealed);
+        changeset.indexer.last_revealed.insert(
+            descriptor_id,
+            super::u32_from_db(row.last_revealed, "last revealed")?,
+        );
     }
 
     Ok(changeset)
@@ -236,7 +236,7 @@ async fn persist_changeset(
             let res = BdkWalletLockedOutpoint::insert(bdk_wallet_locked_outpoint::ActiveModel {
                 idx: ActiveValue::NotSet,
                 txid: ActiveValue::Set(outpoint.txid.to_string()),
-                vout: ActiveValue::Set(outpoint.vout),
+                vout: ActiveValue::Set(i64::from(outpoint.vout)),
             })
             .on_conflict(
                 OnConflict::columns([
@@ -269,7 +269,7 @@ async fn persist_changeset(
             Some(hash) => {
                 BdkBlock::insert(bdk_block::ActiveModel {
                     idx: ActiveValue::NotSet,
-                    block_height: ActiveValue::Set(*height),
+                    block_height: ActiveValue::Set(i64::from(*height)),
                     block_hash: ActiveValue::Set(hash.to_string()),
                 })
                 .on_conflict(
@@ -348,7 +348,7 @@ async fn persist_changeset(
         BdkTxout::insert(bdk_txout::ActiveModel {
             idx: ActiveValue::NotSet,
             txid: ActiveValue::Set(outpoint.txid.to_string()),
-            vout: ActiveValue::Set(outpoint.vout),
+            vout: ActiveValue::Set(i64::from(outpoint.vout)),
             value: ActiveValue::Set(txout.value.to_sat().to_string()),
             script: ActiveValue::Set(txout.script_pubkey.to_bytes()),
         })
@@ -364,7 +364,7 @@ async fn persist_changeset(
         BdkAnchor::insert(bdk_anchor::ActiveModel {
             idx: ActiveValue::NotSet,
             txid: ActiveValue::Set(txid.to_string()),
-            block_height: ActiveValue::Set(anchor.block_id.height),
+            block_height: ActiveValue::Set(i64::from(anchor.block_id.height)),
             block_hash: ActiveValue::Set(anchor.block_id.hash.to_string()),
             confirmation_time: ActiveValue::Set(anchor.confirmation_time.to_string()),
         })
@@ -386,7 +386,7 @@ async fn persist_changeset(
         let res = BdkDescriptorLastRevealed::insert(bdk_descriptor_last_revealed::ActiveModel {
             idx: ActiveValue::NotSet,
             descriptor_id: ActiveValue::Set(descriptor_id.to_string()),
-            last_revealed: ActiveValue::Set(*last_revealed),
+            last_revealed: ActiveValue::Set(i64::from(*last_revealed)),
         })
         // never lower the stored index: BDK's `ChangeSet::merge` keeps the greater value and the
         // persisted one has to behave the same way, or a stale writer would silently un-reveal

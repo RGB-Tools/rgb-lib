@@ -4,6 +4,14 @@ services:
     command: "-fallbackfee=0.0002 -blockfilterindex=1"
     ports:
       - 18443:18443
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: rgb
+      POSTGRES_PASSWORD: rgb
+      POSTGRES_DB: rgbwallet
+    ports:
+      - 55432:5432
   bitcoind_no_filters:
     image: registry.gitlab.com/hashbeam/docker/bitcoind:31.2
     profiles: ['tests']

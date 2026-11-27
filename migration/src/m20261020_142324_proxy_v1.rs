@@ -1,3 +1,4 @@
+use crate::DbBackend;
 use sea_orm_migration::prelude::*;
 
 #[derive(DeriveMigrationName)]
@@ -153,16 +154,21 @@ impl MigrationTrait for Migration {
         // pre-update outgoing operations not ended yet, or ended but still waiting for the
         // counterparty, can no longer be completed, as the protocol keeps no backward
         // compatibility and their transfer data files don't parse anymore: fail them. They have
-        // no TXOs reserved, as before the update only wallet transactions reserved them
-        manager
-            .get_connection()
-            .execute_unprepared(&format!(
-                "UPDATE batch_transfer \
-                 SET status = {STATUS_FAILED}, updated_at = CAST(strftime('%s', 'now') AS INTEGER) \
-                 WHERE NOT incoming \
-                 AND status IN ({STATUS_INITIATED}, {STATUS_WAITING_COUNTERPARTY})"
-            ))
-            .await?;
+        // no TXOs reserved, as before the update only wallet transactions reserved them.
+        // Postgres schemas are always created after this migration, so there is nothing to fail
+        // there and `strftime` does not exist.
+        if manager.get_database_backend() != DbBackend::Postgres {
+            manager
+                .get_connection()
+                .execute_unprepared(&format!(
+                    "UPDATE batch_transfer \
+                     SET status = {STATUS_FAILED}, \
+                     updated_at = CAST(strftime('%s', 'now') AS INTEGER) \
+                     WHERE NOT incoming \
+                     AND status IN ({STATUS_INITIATED}, {STATUS_WAITING_COUNTERPARTY})"
+                ))
+                .await?;
+        }
         Ok(())
     }
 

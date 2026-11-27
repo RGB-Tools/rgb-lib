@@ -11,16 +11,25 @@ impl EntityName for Entity {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, DeriveModel, DeriveActiveModel, Eq)]
+#[derive(
+    Clone,
+    Debug,
+    PartialEq,
+    DeriveModel,
+    DeriveActiveModel,
+    Eq,
+    serde::Serialize,
+    serde::Deserialize,
+)]
 pub struct Model {
     pub idx: i32,
     pub contract_id: Vec<u8>,
     pub state_type: String,
-    pub type_id: u16,
+    pub type_id: i32,
     pub opid: Vec<u8>,
-    pub output_no: u16,
+    pub output_no: i32,
     pub seal_txid: Option<Vec<u8>>,
-    pub seal_vout: u32,
+    pub seal_vout: i64,
     pub bundle_id: Option<Vec<u8>>,
     pub value_blob: Vec<u8>,
 }

@@ -44,7 +44,7 @@ LISTS_DIR="${CWD}/lists"
 HUB_DIR="${CWD}/hub"
 COMPOSE_FPATH="${CWD}/compose.yaml"
 COMPOSE="$COMPOSE -f ${COMPOSE_FPATH}"
-EXPOSED_PORTS=(3000 8545 18443 50001) # see compose.yaml for the exposed ports
+EXPOSED_PORTS=(3000 8545 18443 50001 55432) # see compose.yaml for the exposed ports
 TIMEOUT=100
 
 BCLI="$COMPOSE exec -T -u blits bitcoind bitcoin-cli -regtest"
@@ -129,6 +129,20 @@ _wait_for_proxy() {
     done
 }
 
+_wait_for_postgres() {
+    # wait for postgres to accept connections
+    start_time=$(date +%s)
+    until $COMPOSE logs postgres | grep -q 'ready to accept connections'; do
+        current_time=$(date +%s)
+        if [ $((current_time - start_time)) -gt $TIMEOUT ]; then
+            echo "Timeout waiting for postgres to start"
+            $COMPOSE logs postgres
+            exit 1
+        fi
+        sleep 1
+    done
+}
+
 _wait_for_anvil() {
     # wait for anvil to be ready to accept RPC requests
     start_time=$(date +%s)
@@ -181,6 +195,8 @@ prepare_tests_environment() {
     touch "${HUB_DIR}/config.toml"
 
     _start_services
+
+    _wait_for_postgres
 
     _wait_for_bitcoind bitcoind
 

@@ -39,6 +39,8 @@ pub use multisig::{
     HubInfo, InitOperationResult, MultisigOnlineOptions, MultisigVotingStatus, Operation,
     OperationInfo, RespondToOperation, UserRole,
 };
+#[cfg(feature = "postgres")]
+pub use objects::PostgresConfig;
 pub use objects::{
     Address, AssetBFA, AssetCFA, AssetFilter, AssetIFA, AssetNIA, AssetUDA, Assets,
     AssignmentsCollection, Balance, BlockTime, BtcBalance, DatabaseType, EmbeddedMedia, Media,
@@ -60,8 +62,8 @@ pub use singlesig::{SinglesigKeys, Wallet};
 
 pub(crate) use backup::WalletBackup;
 pub(crate) use core::{
-    ASSETS_DIR, MEDIA_DIR, NUM_KNOWN_SCHEMAS, WalletCore, WalletInternals, WalletManifest,
-    db_exists, setup_bdk, setup_db, setup_new_wallet, setup_rgb,
+    ASSETS_DIR, DatabaseMarker, MEDIA_DIR, NUM_KNOWN_SCHEMAS, WalletCore, WalletInternals,
+    WalletManifest, db_exists, setup_bdk, setup_db, setup_new_wallet, setup_rgb,
 };
 #[cfg(feature = "_online")]
 pub use core::{SyncKeychain, SyncOptions, SyncStrategy};

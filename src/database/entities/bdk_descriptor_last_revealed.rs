@@ -11,11 +11,20 @@ impl EntityName for Entity {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, DeriveModel, DeriveActiveModel, Eq)]
+#[derive(
+    Clone,
+    Debug,
+    PartialEq,
+    DeriveModel,
+    DeriveActiveModel,
+    Eq,
+    serde::Serialize,
+    serde::Deserialize,
+)]
 pub struct Model {
     pub idx: i32,
     pub descriptor_id: String,
-    pub last_revealed: u32,
+    pub last_revealed: i64,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveColumn)]

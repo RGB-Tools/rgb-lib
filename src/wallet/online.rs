@@ -516,7 +516,7 @@ pub trait WalletOnline: WalletOffline {
             .iter()
             .map(|i| DbReservedTxoActMod {
                 txid: ActiveValue::Set(i.previous_output.txid.to_string()),
-                vout: ActiveValue::Set(i.previous_output.vout),
+                vout: ActiveValue::Set(i64::from(i.previous_output.vout)),
                 reserved_for_vanilla: ActiveValue::Set(Some(wt_idx)),
                 ..Default::default()
             })
@@ -537,7 +537,7 @@ pub trait WalletOnline: WalletOffline {
             .iter()
             .map(|i| DbReservedTxoActMod {
                 txid: ActiveValue::Set(i.previous_output.txid.to_string()),
-                vout: ActiveValue::Set(i.previous_output.vout),
+                vout: ActiveValue::Set(i64::from(i.previous_output.vout)),
                 reserved_for_colored: ActiveValue::Set(Some(batch_transfer_idx)),
                 ..Default::default()
             })
@@ -772,7 +772,7 @@ pub trait WalletOnline: WalletOffline {
             ) {
                 txn.set_txo(DbTxoActMod {
                     txid: ActiveValue::Set(txid.clone()),
-                    vout: ActiveValue::Set(vout as u32),
+                    vout: ActiveValue::Set(i64::try_from(vout).expect("vout should fit in i64")),
                     btc_amount: ActiveValue::Set(output.value.to_sat().to_string()),
                     spent: ActiveValue::Set(false),
                     exists: ActiveValue::Set(false),
@@ -2133,7 +2133,7 @@ pub trait WalletOnline: WalletOffline {
         Ok(self
             .indexer()
             .get_latest_block_height()?
-            .saturating_sub(min_confirmations as u32)
+            .saturating_sub(u32::from(min_confirmations))
             + 1)
     }
 
@@ -2169,7 +2169,10 @@ pub trait WalletOnline: WalletOffline {
             .as_deref()
             .expect("received batch_transfer with a consignment must have a txid");
         let witness_id = RgbTxid::from_str(txid).map_err(InternalError::from)?;
-        let safe_height = NonZeroU32::new(self.safe_height(batch_transfer.min_confirmations)?);
+        let safe_height = NonZeroU32::new(self.safe_height(crate::database::u8_from_db(
+            batch_transfer.min_confirmations,
+            "min confirmations",
+        )?)?);
         let validation_config = ValidationConfig {
             chain_net: self.chain_net(),
             // the reject list has already been checked when the consignment was received, so no
@@ -2831,9 +2834,12 @@ pub trait WalletOnline: WalletOffline {
                 .iter()
                 .filter(|(t, bt)| t.proxy_transfer_id.is_some() && !bt.failed())
                 .count() as u32;
+            let quota = u32::try_from(invoice.quota).map_err(|_| Error::Inconsistency {
+                details: "invoice quota does not fit in u32".to_string(),
+            })?;
             let mut first_free = first.proxy_transfer_id.is_none()
                 && first_batch.status == TransferStatus::WaitingCounterparty;
-            if active >= invoice.quota && failed.is_empty() {
+            if active >= quota && failed.is_empty() {
                 continue;
             }
             let recipient_id = first
@@ -2865,7 +2871,7 @@ pub trait WalletOnline: WalletOffline {
                         continue;
                     }
                     if state != ProxyTransferState::Pending
-                        || active >= invoice.quota
+                        || active >= quota
                         || known.contains(&transfer_id)
                     {
                         continue;
@@ -3687,7 +3693,10 @@ pub trait WalletOnline: WalletOffline {
 
         // validate consignment
         debug!(self.logger(), "Validating consignment...");
-        let safe_height = NonZeroU32::new(self.safe_height(batch_transfer.min_confirmations)?);
+        let safe_height = NonZeroU32::new(self.safe_height(crate::database::u8_from_db(
+            batch_transfer.min_confirmations,
+            "min confirmations",
+        )?)?);
         let validation_config = self.received_validation_config(asset_schema, safe_height);
         // phase 1: everything that only depends on the consignment itself, then the external
         // claims (mint locks) to confirm before resolving the witnesses
@@ -4204,7 +4213,7 @@ pub trait WalletOnline: WalletOffline {
                 txn.update_transfer(&mut updated_transfer)?;
                 let db_utxo = DbTxoActMod {
                     txid: ActiveValue::Set(txid.clone()),
-                    vout: ActiveValue::Set(vout.unwrap()),
+                    vout: ActiveValue::Set(i64::from(vout.unwrap())),
                     btc_amount: ActiveValue::Set(s!("0")),
                     spent: ActiveValue::Set(false),
                     exists: ActiveValue::Set(false),
@@ -4412,7 +4421,10 @@ pub trait WalletOnline: WalletOffline {
         let unsafe_txids = Self::collect_unsafe_history_txids(&validation_status.warnings, txid);
 
         if !unsafe_txids.is_empty() {
-            let safe_height = self.safe_height(batch_transfer.min_confirmations)?;
+            let safe_height = self.safe_height(crate::database::u8_from_db(
+                batch_transfer.min_confirmations,
+                "min confirmations",
+            )?)?;
             for txid in unsafe_txids {
                 let Some(tx_height) = self.tx_height(txid)? else {
                     return Ok(None);
@@ -4981,7 +4993,12 @@ pub trait WalletOnline: WalletOffline {
             return Ok(None);
         };
 
-        if confirmations < batch_transfer.min_confirmations as u64 {
+        if confirmations
+            < u64::from(crate::database::u8_from_db(
+                batch_transfer.min_confirmations,
+                "min confirmations",
+            )?)
+        {
             if batch_transfer.status == TransferStatus::WaitingBroadcast {
                 let mut updated_batch_transfer: DbBatchTransferActMod =
                     batch_transfer.clone().into();
@@ -6645,7 +6662,7 @@ pub trait WalletOnline: WalletOffline {
                     None => {
                         let db_utxo = DbTxoActMod {
                             txid: ActiveValue::Set(txid.to_string()),
-                            vout: ActiveValue::Set(btc_change.vout),
+                            vout: ActiveValue::Set(i64::from(btc_change.vout)),
                             btc_amount: ActiveValue::Set(btc_change.amount.to_string()),
                             spent: ActiveValue::Set(false),
                             exists: ActiveValue::Set(false),
@@ -6694,7 +6711,7 @@ pub trait WalletOnline: WalletOffline {
             status: ActiveValue::Set(status),
             expiration: ActiveValue::Set(info_contents.expiration_timestamp),
             created_at: ActiveValue::Set(info_contents.created_at),
-            min_confirmations: ActiveValue::Set(info_contents.min_confirmations),
+            min_confirmations: ActiveValue::Set(i16::from(info_contents.min_confirmations)),
             incoming: ActiveValue::Set(false),
             operation_secret_key: ActiveValue::Set(info_contents.operation_secret_key.clone()),
             ..Default::default()
@@ -6833,7 +6850,7 @@ pub trait WalletOnline: WalletOffline {
                             None => {
                                 let db_utxo = DbTxoActMod {
                                     txid: ActiveValue::Set(txid.clone()),
-                                    vout: ActiveValue::Set(vout),
+                                    vout: ActiveValue::Set(i64::from(vout)),
                                     btc_amount: ActiveValue::Set(
                                         local_witness_data.amount_sat.to_string(),
                                     ),
@@ -7947,7 +7964,7 @@ pub trait WalletOnline: WalletOffline {
                             medias.as_ref().unwrap(),
                             tokens.as_ref().unwrap(),
                             token_medias.as_ref().unwrap(),
-                        )
+                        )?
                     }
                     AssetSchema::Nia | AssetSchema::Cfa | AssetSchema::Ifa | AssetSchema::Bfa => {
                         None

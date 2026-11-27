@@ -24,7 +24,7 @@ use rgb_lib::{
         Assets as RgbLibAssets, AssignmentsCollection, Balance, BitcoindAuth as RgbLibBitcoindAuth,
         BlockTime, BtcBalance, BurnBeginResult, BurnDetails,
         ConsignmentValidation as RgbLibConsignmentValidation, Cosigner as CosignerData,
-        DatabaseType, EmbeddedMedia, EvmChain, HubInfo, IndexerConfig as RgbLibIndexerConfig,
+        EmbeddedMedia, EvmChain, HubInfo, IndexerConfig as RgbLibIndexerConfig,
         IndexerProtocol, InflateBeginResult, InflateDetails, InitOperationResult,
         Invoice as RgbLibInvoice, InvoiceData as RgbLibInvoiceData, LinkBeginResult, LinkDetails,
         Media, Metadata as RgbLibMetadata, MintBeginResult, MintDetails, MultisigKeys,
@@ -45,7 +45,7 @@ use rgb_lib::{
         TransitionGlobal as RgbLibTransitionGlobal, TransportEndpoint as RgbLibTransportEndpoint,
         TypeOfAssignment, TypeOfTransition, Unspent as RgbLibUnspent, UserRole, Utxo,
         ValidatedWitness as RgbLibValidatedWitness, ValidationOptions,
-        ValidationWarning as RgbLibValidationWarning, Wallet as RgbLibWallet, WalletData,
+        ValidationWarning as RgbLibValidationWarning, Wallet as RgbLibWallet,
         WalletDescriptors, WitnessData, WitnessValidationStatus as RgbLibWitnessValidationStatus,
         WitnessWithoutProof,
     },
@@ -106,7 +106,92 @@ impl From<OnlineOptions> for RgbLibOnlineOptions {
     }
 }
 
-// temporary solution needed because the UDL Enum and Remote attributes are incompatible with each other
+// temporary solution needed because the UDL Enum and Remote attributes are incompatible with each
+// other
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PostgresConfig {
+    pub url: String,
+    pub schema: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DatabaseType {
+    Sqlite,
+    Postgres { config: PostgresConfig },
+}
+
+impl From<DatabaseType> for rgb_lib::wallet::DatabaseType {
+    fn from(orig: DatabaseType) -> Self {
+        match orig {
+            DatabaseType::Sqlite => rgb_lib::wallet::DatabaseType::Sqlite,
+            DatabaseType::Postgres { config } => {
+                rgb_lib::wallet::DatabaseType::Postgres(rgb_lib::wallet::PostgresConfig {
+                    url: config.url,
+                    schema: config.schema,
+                })
+            }
+        }
+    }
+}
+
+impl From<rgb_lib::wallet::DatabaseType> for DatabaseType {
+    fn from(orig: rgb_lib::wallet::DatabaseType) -> Self {
+        match orig {
+            rgb_lib::wallet::DatabaseType::Sqlite => DatabaseType::Sqlite,
+            rgb_lib::wallet::DatabaseType::Postgres(config) => DatabaseType::Postgres {
+                config: PostgresConfig {
+                    url: config.url,
+                    schema: config.schema,
+                },
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct WalletData {
+    pub data_dir: String,
+    pub bitcoin_network: BitcoinNetwork,
+    pub database_type: DatabaseType,
+    pub max_allocations_per_utxo: u32,
+    pub supported_schemas: Vec<AssetSchema>,
+    pub allow_reckless_schemas: bool,
+    pub address_reuse_vanilla: bool,
+    pub address_reuse_colored_auto: bool,
+}
+
+impl From<WalletData> for rgb_lib::wallet::WalletData {
+    fn from(orig: WalletData) -> Self {
+        Self {
+            data_dir: orig.data_dir,
+            bitcoin_network: orig.bitcoin_network,
+            database_type: orig.database_type.into(),
+            max_allocations_per_utxo: orig.max_allocations_per_utxo,
+            supported_schemas: orig.supported_schemas,
+            allow_reckless_schemas: orig.allow_reckless_schemas,
+            address_reuse_vanilla: orig.address_reuse_vanilla,
+            address_reuse_colored_auto: orig.address_reuse_colored_auto,
+        }
+    }
+}
+
+impl From<rgb_lib::wallet::WalletData> for WalletData {
+    fn from(orig: rgb_lib::wallet::WalletData) -> Self {
+        Self {
+            data_dir: orig.data_dir,
+            bitcoin_network: orig.bitcoin_network,
+            database_type: orig.database_type.into(),
+            max_allocations_per_utxo: orig.max_allocations_per_utxo,
+            supported_schemas: orig.supported_schemas,
+            allow_reckless_schemas: orig.allow_reckless_schemas,
+            address_reuse_vanilla: orig.address_reuse_vanilla,
+            address_reuse_colored_auto: orig.address_reuse_colored_auto,
+        }
+    }
+}
+
+// temporary solution needed because the UDL Enum and Remote attributes are incompatible with each
+// other
 pub enum SyncKeychain {
     Colored,
     Vanilla { lookback: u32 },
@@ -1594,7 +1679,7 @@ struct Wallet {
 impl Wallet {
     fn new(wallet_data: WalletData, keys: SinglesigKeys) -> Result<Self, RgbLibError> {
         Ok(Wallet {
-            wallet_mutex: Mutex::new(RgbLibWallet::new(wallet_data, keys)?),
+            wallet_mutex: Mutex::new(RgbLibWallet::new(wallet_data.into(), keys)?),
         })
     }
 
@@ -1617,7 +1702,7 @@ impl Wallet {
     }
 
     fn get_wallet_data(&self) -> WalletData {
-        self._get_wallet().get_wallet_data()
+        self._get_wallet().get_wallet_data().into()
     }
 
     fn get_keys(&self) -> SinglesigKeys {
@@ -2311,7 +2396,7 @@ struct MultisigWallet {
 impl MultisigWallet {
     fn new(wallet_data: WalletData, keys: MultisigKeys) -> Result<Self, RgbLibError> {
         Ok(MultisigWallet {
-            wallet_mutex: Mutex::new(RgbLibMultisigWallet::new(wallet_data, keys)?),
+            wallet_mutex: Mutex::new(RgbLibMultisigWallet::new(wallet_data.into(), keys)?),
         })
     }
 
@@ -2320,7 +2405,7 @@ impl MultisigWallet {
     }
 
     fn get_wallet_data(&self) -> WalletData {
-        self._get_wallet().get_wallet_data()
+        self._get_wallet().get_wallet_data().into()
     }
 
     fn get_keys(&self) -> MultisigKeys {

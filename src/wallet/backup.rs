@@ -4,7 +4,7 @@ const BACKUP_BUFFER_LEN_ENCRYPT: usize = 239; // 255 max, leaving 16 for the che
 const BACKUP_BUFFER_LEN_DECRYPT: usize = BACKUP_BUFFER_LEN_ENCRYPT + 16;
 const BACKUP_KEY_LENGTH: usize = 32;
 const BACKUP_NONCE_LENGTH: usize = 19;
-const BACKUP_VERSION: u8 = 1;
+const BACKUP_VERSION: u8 = 2;
 
 pub(crate) struct BackupPaths {
     encrypted: PathBuf,
@@ -147,6 +147,21 @@ pub trait WalletBackup: WalletCore {
         );
         zip_dir(self.wallet_dir(), &files.zip, true, self.logger())?;
 
+        // add the logical database dump to the archive, next to the wallet directory
+        let txn = self.database().begin_transaction()?;
+        let database_dump = crate::database::dump::dump(&txn)?;
+        txn.commit()?;
+        let wallet_dir_name = self
+            .wallet_dir()
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| Error::Internal {
+                details: "wallet directory has no name".to_string(),
+            })?;
+        let dump_name = format!("{wallet_dir_name}/{}", crate::database::dump::DUMP_FILE);
+        let dump_bytes = serde_json::to_vec(&database_dump).map_err(InternalError::from)?;
+        add_zip_file(&files.zip, &dump_name, &dump_bytes)?;
+
         // encrypt the backup file
         debug!(
             self.logger(),
@@ -257,7 +272,7 @@ pub fn restore_backup(backup_path: &str, password: &str, target_dir: &str) -> Re
         serde_json::from_str(json_pub_data.as_str()).map_err(InternalError::from)?;
     let version = backup_pub_data.version;
     debug!(logger, "retrieved version: {}", &version);
-    if version != BACKUP_VERSION {
+    if version != 1 && version != BACKUP_VERSION {
         return Err(Error::UnsupportedBackupVersion {
             version: version.to_string(),
         });
@@ -376,6 +391,22 @@ pub(crate) fn zip_dir(
     file.flush()?;
     file.sync_all()?;
 
+    Ok(())
+}
+
+/// Append an in-memory file to an existing zip archive.
+fn add_zip_file(zip_path: &Path, name: &str, bytes: &[u8]) -> Result<(), Error> {
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(zip_path)?;
+    let mut zip = ZipWriter::new_append(file).map_err(InternalError::from)?;
+    let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Zstd);
+    zip.start_file(name, options).map_err(InternalError::from)?;
+    zip.write_all(bytes)?;
+    let mut file = zip.finish().map_err(InternalError::from)?;
+    file.flush()?;
+    file.sync_all()?;
     Ok(())
 }
 

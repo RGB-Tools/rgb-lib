@@ -50,6 +50,7 @@ interface RgbLibError {
   ConsignmentRejected(sequence<string> opouts);
   ConsignmentValidationFailed(string details);
   Database(string details);
+  DatabaseBackupNotSupported();
   DuplicateProxyAuthKey(string details);
   EmptyFile(string file_path);
   EvmChainIdMismatch(u64 expected, u64 actual);
@@ -102,6 +103,7 @@ interface RgbLibError {
   InvalidMnemonic(string details);
   InvalidMultisigThreshold(u8 required, u8 total);
   InvalidName(string details);
+  InvalidPostgresConfig(string details);
   InvalidPrecision(string details);
   InvalidProxyAuthKey(string details);
   InvalidProxyAuthSignature();
@@ -191,6 +193,7 @@ interface RgbLibError {
   UnsupportedTransportType();
   UnsupportedWalletManifestVersion(string version);
   WalletDirAlreadyExists(string path);
+  WalletInUse(string schema);
   WalletSettingMismatch(string setting, string expected, string provided);
   WatchOnly();
   WrongOperation(string txid);
@@ -365,9 +368,15 @@ enum TransportType {
   "JsonRpc",
 };
 
-[Remote]
-enum DatabaseType {
-  "Sqlite",
+[Enum]
+interface DatabaseType {
+  Sqlite();
+  Postgres(PostgresConfig config);
+};
+
+dictionary PostgresConfig {
+  string url;
+  string schema;
 };
 
 [Remote]
@@ -731,7 +740,6 @@ dictionary Utxo {
   u32? derivation_index;
 };
 
-[Remote]
 dictionary WalletData {
   string data_dir;
   BitcoinNetwork bitcoin_network;

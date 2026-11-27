@@ -1084,10 +1084,11 @@ impl MultisigWallet {
             [..8]
             .to_string();
         let (wallet_dir, logger, _logger_guard) = setup_new_wallet(&wallet_data, &fingerprint)?;
+        DatabaseMarker::check_and_write(&wallet_dir, &wdata.database_type)?;
         fs::create_dir_all(wallet_dir.join(HUB_OPS_DIR))?;
 
         // setup rgb-lib DB
-        let database = setup_db(&wallet_dir)?;
+        let database = setup_db(&wallet_dir, &wdata.database_type)?;
 
         // setup the BDK wallet, persisting its data inside the rgb-lib DB
         let bdk_wallet = setup_bdk(
