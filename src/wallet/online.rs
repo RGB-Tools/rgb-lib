@@ -2768,33 +2768,44 @@ pub trait WalletOnline: WalletOffline {
         self.release_transfer_data(proxy_url, transfer_id, recipient_seed, delete);
     }
 
-    /// Whether the payment to a receive made by the TX with `txid` (at `vout` for a witness
-    /// receive) has already been received by another (not failed) incoming transfer.
-    fn payment_already_received(
+    /// The payments (see `find_payments`) to `transfer` that no transfer other than `except` has
+    /// received yet, and whether any was left out as received. A payer spending the change of an
+    /// earlier payment to a reusable blind invoice carries it, to the same seal, in the
+    /// consignment history.
+    fn new_payments<'c>(
         &self,
         txn: &DbTxn,
+        consignment: &'c RgbTransfer,
+        matcher: &ReceiveMatcher,
         transfer: &DbTransfer,
-        txid: &str,
-        vout: Option<u32>,
-    ) -> Result<bool, Error> {
-        let asset_transfers = txn.iter_asset_transfers()?;
-        let batch_transfers = txn.iter_batch_transfers()?;
-        Ok(txn.iter_transfers()?.iter().any(|other| {
-            if other.idx == transfer.idx || other.recipient_id != transfer.recipient_id {
-                return false;
-            }
-            let (_, other_batch) = other.related_transfers(&asset_transfers, &batch_transfers);
-            if !other_batch.incoming
-                || other_batch.failed()
-                || other_batch.txid.as_deref() != Some(txid)
-            {
-                return false;
-            }
-            match other.recipient_type {
-                Some(RecipientTypeFull::Witness { vout: other_vout }) => other_vout == vout,
-                _ => true,
-            }
-        }))
+        except: Option<i32>,
+    ) -> Result<(Vec<ConsignmentPayment<'c>>, bool), Error> {
+        let spent = Self::known_spent_opouts(consignment);
+        let payments: Vec<_> = self.find_payments(consignment, matcher, &spent).collect();
+        if payments.is_empty() {
+            return Ok((payments, false));
+        }
+        let recipient_id = transfer
+            .recipient_id
+            .as_deref()
+            .expect("transfer should have a recipient ID");
+        let received: Vec<_> = txn
+            .get_incoming_transfers_by_recipient_id(recipient_id)?
+            .into_iter()
+            .filter(|(t, b)| Some(t.idx) != except && !b.failed())
+            .collect();
+        let (already, payments): (Vec<_>, Vec<_>) = payments.into_iter().partition(|p| {
+            let txid = p.bundle.witness_id().to_string();
+            let vout = p.payment_seal.vout();
+            received.iter().any(|(t, b)| {
+                b.txid.as_deref() == Some(txid.as_str())
+                    && match t.recipient_type {
+                        Some(RecipientTypeFull::Witness { vout: t_vout }) => t_vout == vout,
+                        _ => true,
+                    }
+            })
+        });
+        Ok((payments, !already.is_empty()))
     }
 
     /// Discover the transfers to the reusable invoices that can still receive them (see
@@ -2924,6 +2935,7 @@ pub trait WalletOnline: WalletOffline {
                             .join(self.invoice_transfer_receive_dir(&recipient_id, &transfer_id))
                     };
                     let checked = self.check_discovered_transfer(
+                        txn,
                         first,
                         &invoice,
                         &te.endpoint,
@@ -3111,14 +3123,16 @@ pub trait WalletOnline: WalletOffline {
     /// returning its data if it passes.
     ///
     /// Its consignment must be decrypted and verified and pay `first` (the transfer created along
-    /// with the invoice) at a single destination, with the seal blinding derived from the keys of
-    /// both parties, an asset of a schema the wallet supports and of the invoice asset, if any.
+    /// with the invoice) at a single destination not received yet (so a copy of a received
+    /// transfer is refused), with the seal blinding derived from the keys of both parties, an
+    /// asset of a schema the wallet supports and of the invoice asset, if any.
     /// Only what the consignment shows is looked at, without validating it (which is done once
     /// it's processed by [`Self::wait_consignment`]): this is meant to drop, leaving nothing
     /// behind, what can't be paying the invoice (e.g. spam).
     #[allow(clippy::too_many_arguments)]
     fn check_discovered_transfer(
         &self,
+        txn: &DbTxn,
         first: &DbTransfer,
         invoice: &DbInvoice,
         proxy_url: &str,
@@ -3178,8 +3192,8 @@ pub trait WalletOnline: WalletOffline {
             return Ok(None);
         };
         let matcher = first.receive_matcher(Some(blinding))?;
-        let spent = Self::known_spent_opouts(&consignment);
-        if self.find_payments(&consignment, &matcher, &spent).count() != 1 {
+        let (payments, _) = self.new_payments(txn, &consignment, &matcher, first, None)?;
+        if payments.len() != 1 {
             error!(
                 self.logger(),
                 "Consignment doesn't pay the invoice at a single destination"
@@ -3709,10 +3723,15 @@ pub trait WalletOnline: WalletOffline {
             };
 
         // locate the payment to us, now that the consignment structure has been validated
-        let spent = Self::known_spent_opouts(&consignment);
-        let mut payments: Vec<_> = self.find_payments(&consignment, &matcher, &spent).collect();
+        let (mut payments, any_received) =
+            self.new_payments(txn, &consignment, &matcher, transfer, Some(transfer.idx))?;
         if payments.len() != 1 {
-            if payments.is_empty() {
+            if payments.is_empty() && any_received {
+                error!(
+                    self.logger(),
+                    "The payment has already been received by another transfer"
+                );
+            } else if payments.is_empty() {
                 error!(
                     self.logger(),
                     "Cannot find any unspent assignment paying this recipient"
@@ -3735,18 +3754,6 @@ pub trait WalletOnline: WalletOffline {
         let vout = payment_seal.vout();
         let witness_id = paying_bundle.witness_id();
         let txid = witness_id.to_string();
-
-        // an output paying an invoice that receives more than once (or an address shared by
-        // several invoices) can only be credited to a single transfer, lest the same allocation
-        // would be credited twice (e.g. a sender posting a copy of a transfer with a different
-        // key)
-        if self.payment_already_received(txn, transfer, &txid, vout)? {
-            error!(
-                self.logger(),
-                "The payment has already been received by another transfer"
-            );
-            refuse!();
-        }
 
         // an invoice is paid by a single allocation: a sender never needs more, as amounts can
         // always be merged, while each extra allocation weighs on the receiving UTXO (spending it

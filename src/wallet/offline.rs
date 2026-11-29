@@ -1696,7 +1696,7 @@ pub trait WalletOffline: WalletBackup {
         recipient_id: &str,
     ) -> Result<Vec<DbTransfer>, Error> {
         let mut to_share = vec![];
-        for transfer in txn.get_incoming_transfers_by_recipient_id(recipient_id)? {
+        for (transfer, _) in txn.get_incoming_transfers_by_recipient_id(recipient_id)? {
             if !matches!(
                 transfer.recipient_type,
                 Some(RecipientTypeFull::Witness { .. })

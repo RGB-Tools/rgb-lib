@@ -821,12 +821,13 @@ impl DbTxn {
         .collect())
     }
 
-    /// The transfers of incoming batch transfers to the recipient ID `recipient_id`.
+    /// The transfers of incoming batch transfers to the recipient ID `recipient_id`, along with
+    /// their batch transfer.
     #[cfg(feature = "_online")]
     pub(crate) fn get_incoming_transfers_by_recipient_id(
         &self,
         recipient_id: &str,
-    ) -> Result<Vec<DbTransfer>, Error> {
+    ) -> Result<Vec<(DbTransfer, DbBatchTransfer)>, Error> {
         Ok(block_on(
             Transfer::find()
                 .join(JoinType::InnerJoin, transfer::Relation::AssetTransfer.def())
@@ -836,8 +837,12 @@ impl DbTxn {
                 )
                 .filter(transfer::Column::RecipientId.eq(recipient_id))
                 .filter(batch_transfer::Column::Incoming.eq(true))
+                .select_also(BatchTransfer)
                 .all(self.inner()),
-        )?)
+        )?
+        .into_iter()
+        .map(|(t, b)| (t, b.expect("should be connected")))
+        .collect())
     }
 
     pub(crate) fn get_media(&self, media_idx: i32) -> Result<Option<DbMedia>, Error> {
