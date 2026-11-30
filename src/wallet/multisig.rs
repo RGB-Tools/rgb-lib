@@ -1607,10 +1607,11 @@ impl MultisigWallet {
     /// resulting [`ReceiveData`].
     ///
     /// An optional asset ID can be specified, which will be embedded in the invoice, resulting in
-    /// the refusal of the transfer is the asset doesn't match.
+    /// the refusal of the transfer if the asset doesn't match.
     ///
     /// An optional amount can be specified, which will be embedded in the invoice. It will not be
-    /// checked when accepting the transfer.
+    /// checked when accepting the transfer. Received assignments of a type other than the
+    /// requested one are refused (unless [`Assignment::Any`] is requested).
     ///
     /// A UTXO holds at most one mint right of an asset: an invoice requesting one
     /// ([`Assignment::MintRight`]) blinds a UTXO that doesn't hold one and isn't due to receive
@@ -1670,10 +1671,11 @@ impl MultisigWallet {
     /// resulting [`ReceiveData`].
     ///
     /// An optional asset ID can be specified, which will be embedded in the invoice, resulting in
-    /// the refusal of the transfer is the asset doesn't match.
+    /// the refusal of the transfer if the asset doesn't match.
     ///
     /// An optional amount can be specified, which will be embedded in the invoice. It will not be
-    /// checked when accepting the transfer.
+    /// checked when accepting the transfer. Received assignments of a type other than the
+    /// requested one are refused (unless [`Assignment::Any`] is requested).
     ///
     /// An expiration UTC timestamp must be specified, which will set the expiration of the
     /// invoice and the transfer. An expiration more than [`MAX_EXPIRATION_SECS`] in the future is

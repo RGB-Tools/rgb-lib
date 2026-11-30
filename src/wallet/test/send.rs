@@ -6506,6 +6506,121 @@ fn witness_multiple_inputs_success() {
     assert_eq!(transfer_data.status, TransferStatus::Settled);
 }
 
+#[cfg(feature = "electrum")]
+#[test]
+#[parallel]
+fn receive_assignment_of_another_type() {
+    initialize();
+
+    let amount: u64 = 42;
+
+    // wallets
+    let mut party = get_funded_party!();
+    let mut rcv_party = get_funded_party!();
+
+    // issue (an inflation allocation per transfer that's not refused, as the change of a pending
+    // transfer isn't spendable yet)
+    let asset = party.issue_asset_ifa(None, Some(&[AMOUNT_INFLATION, AMOUNT_INFLATION]), None);
+
+    let receive = |rcv_party: &mut SinglesigParty, assignment| {
+        rcv_party
+            .wallet
+            .blind_receive(
+                Some(rcv_party.online),
+                None,
+                assignment,
+                default_rcv_expiration(),
+                TRANSPORT_ENDPOINTS.clone(),
+                MIN_CONFIRMATIONS,
+                None,
+                None,
+            )
+            .unwrap()
+    };
+
+    // an inflation right paying an invoice requesting a fungible amount is refused, even if it
+    // carries the requested amount
+    let receive_data = receive(&mut rcv_party, Assignment::Fungible(amount));
+    let recipient_map = blind_recipient_map(
+        &asset.asset_id,
+        &receive_data,
+        Assignment::InflationRight(amount),
+    );
+    let txid = party.send_retry(&recipient_map);
+    assert!(!txid.is_empty());
+
+    // the transfer fails on both sides
+    rcv_party.wait_for_refresh(None);
+    party.wait_for_refresh(Some(&asset.asset_id));
+    assert!(
+        rcv_party.check_test_transfer_status_recipient(
+            &receive_data.recipient_id,
+            TransferStatus::Failed
+        )
+    );
+    assert!(party.check_test_transfer_status_sender(&txid, TransferStatus::Failed));
+
+    // the same inflation right paying an invoice requesting any assignment is accepted (no blocks
+    // are mined, e.g. by other tests, until the statuses are checked)
+    let _guard = stop_mining();
+    let receive_data = receive(&mut rcv_party, Assignment::Any);
+    let recipient_map = blind_recipient_map(
+        &asset.asset_id,
+        &receive_data,
+        Assignment::InflationRight(amount),
+    );
+    let txid = party.send_retry(&recipient_map);
+    rcv_party.wait_for_refresh(None);
+    party.wait_for_refresh(Some(&asset.asset_id));
+    assert!(rcv_party.check_test_transfer_status_recipient(
+        &receive_data.recipient_id,
+        TransferStatus::WaitingConfirmations
+    ));
+    assert!(party.check_test_transfer_status_sender(&txid, TransferStatus::WaitingConfirmations));
+
+    // the same inflation right donated to an invoice requesting a fungible amount is accepted, as
+    // refusing it wouldn't stop it
+    let receive_data = receive(&mut rcv_party, Assignment::Fungible(amount));
+    let recipient_map = blind_recipient_map(
+        &asset.asset_id,
+        &receive_data,
+        Assignment::InflationRight(amount),
+    );
+    let txid = party
+        .wallet
+        .send(
+            party.online,
+            recipient_map,
+            true,
+            FEE_RATE,
+            MIN_CONFIRMATIONS,
+            default_send_expiration(),
+            Some(PROXY_ENDPOINT.clone()),
+        )
+        .unwrap()
+        .txid;
+    // the sender broadcasts a donation right away, so only the recipient has to refresh
+    rcv_party.wait_for_refresh(None);
+    assert!(rcv_party.check_test_transfer_status_recipient(
+        &receive_data.recipient_id,
+        TransferStatus::WaitingConfirmations
+    ));
+    let transfer = rcv_party
+        .list_transfers(Some(&asset.asset_id))
+        .into_iter()
+        .find(|t| t.recipient_id.as_ref() == Some(&receive_data.recipient_id))
+        .unwrap();
+    assert_eq!(
+        transfer.requested_assignment,
+        Some(Assignment::Fungible(amount))
+    );
+    assert_eq!(
+        transfer.assignments,
+        vec![Assignment::InflationRight(amount)]
+    );
+    assert!(party.check_test_transfer_status_sender(&txid, TransferStatus::WaitingConfirmations));
+}
+
 #[cfg(feature = "_online")]
 fn min_confirmations_common(
     party: &mut SinglesigParty,

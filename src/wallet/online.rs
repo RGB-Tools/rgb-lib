@@ -2069,6 +2069,12 @@ pub trait WalletOnline: WalletOffline {
         })
     }
 
+    // check that the assignment received is of the type requested by the invoice, which is a
+    // concrete one (not `Assignment::Any`)
+    fn received_matches_requested(requested: &Assignment, received: &Assignment) -> bool {
+        std::mem::discriminant(received) == std::mem::discriminant(requested)
+    }
+
     // extract the assignments in a single bundle that pay the recipient at `payment_seal`
     fn assignments_for_bundle(
         &self,
@@ -3758,6 +3764,29 @@ pub trait WalletOnline: WalletOffline {
                 self.logger(),
                 "Consignment pays this recipient {} allocations, refusing it",
                 receiving.len()
+            );
+            refuse!();
+        }
+
+        // what is received has to be of the type the invoice requests, if it requests one. The type
+        // of a donation isn't checked, as the sender has broadcast it already: refusing it wouldn't
+        // stop it, it would only leave the allocations it pays untracked
+        if Self::donation_signed_tx(&paying_bundle.tx).is_none()
+            && let Some(requested) = transfer
+            .requested_assignment
+            .as_ref()
+            .filter(|a| **a != Assignment::Any)
+            // a single allocation pays the invoice (only tests may let more than one through)
+            && !receiving
+                .values()
+                .next()
+                .is_some_and(|received| Self::received_matches_requested(requested, received))
+        {
+            error!(
+                self.logger(),
+                "Received assignments {:?} don't match the requested one {:?}",
+                receiving.values(),
+                transfer.requested_assignment,
             );
             refuse!();
         }
@@ -9235,5 +9264,29 @@ mod tests {
         assert!(!broadcast_deadline_passed_beyond_skew_margin(&transfer));
         assert!(!expired_beyond_skew_margin(&transfer));
         assert!(!incoming_expired(&transfer, now));
+    }
+
+    #[test]
+    fn received_matches_requested() {
+        let check = |requested: Assignment, received: Assignment| {
+            Wallet::received_matches_requested(&requested, &received)
+        };
+
+        // a received assignment of a type different from the requested one is refused, regardless
+        // of the amount
+        assert!(!check(
+            Assignment::Fungible(66),
+            Assignment::InflationRight(66)
+        ));
+        assert!(!check(Assignment::Fungible(66), Assignment::NonFungible));
+        assert!(!check(
+            Assignment::InflationRight(5),
+            Assignment::Fungible(5)
+        ));
+        assert!(!check(Assignment::NonFungible, Assignment::Fungible(1)));
+
+        // the same type is accepted, whatever the amount
+        assert!(check(Assignment::NonFungible, Assignment::NonFungible));
+        assert!(check(Assignment::Fungible(66), Assignment::Fungible(1)));
     }
 }
