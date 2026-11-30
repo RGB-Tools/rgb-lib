@@ -31,6 +31,7 @@ namespace rgb_lib {
 interface RgbLibError {
   AllocationsAlreadyAvailable();
   AssetAlreadyKnown(string asset_id);
+  AssetIdMismatch(string expected, string actual);
   AssetNotFound(string asset_id);
   BatchTransferNotFound(i32 idx);
   BitcoinNetworkMismatch();
@@ -1072,6 +1073,7 @@ dictionary RgbGenesisInfo {
 dictionary ValidationOptions {
   BitcoinNetwork bitcoin_network;
   string? offchain_txid;
+  string? expected_asset_id;
 };
 
 dictionary ConsignmentValidation {

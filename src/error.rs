@@ -19,6 +19,15 @@ pub enum Error {
         asset_id: String,
     },
 
+    /// The consignment is not for the expected asset
+    #[error("Consignment is for asset {actual} instead of the expected {expected}")]
+    AssetIdMismatch {
+        /// The expected asset ID
+        expected: String,
+        /// The asset ID of the consignment
+        actual: String,
+    },
+
     /// Requested asset was not found
     #[error("Asset with id {asset_id} not found")]
     AssetNotFound {

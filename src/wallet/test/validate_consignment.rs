@@ -54,6 +54,20 @@ fn success() {
     );
     assert!(validation.warnings.is_empty());
 
+    // the consignment is for the expected contract
+    let validation = validate_consignment(
+        &consignment_path,
+        &electrum_indexer_config(),
+        &HashMap::new(),
+        None,
+        &ValidationOptions {
+            expected_asset_id: Some(asset.asset_id.clone()),
+            ..validation_options(Some(&txid))
+        },
+    )
+    .unwrap();
+    assert_eq!(validation.asset_id, asset.asset_id);
+
     // an unconfirmed witness is reported when confirmations are requested
     let validation = validate_test_consignment(&consignment_path, Some(&txid), Some(1)).unwrap();
     assert!(validation.safe_height.is_some());
@@ -210,6 +224,33 @@ fn fail() {
     let unknown_txid = "0".repeat(64);
     let result = validate_test_consignment(&consignment_path, Some(&unknown_txid), None);
     assert_matches!(result, Err(Error::OffchainTxidNotFound { txid: t }) if t == unknown_txid);
+
+    // invalid expected contract ID
+    let result = validate_consignment(
+        &consignment_path,
+        &electrum_indexer_config(),
+        &HashMap::new(),
+        None,
+        &ValidationOptions {
+            expected_asset_id: Some(s!("invalid")),
+            ..validation_options(Some(&txid))
+        },
+    );
+    assert_matches!(result, Err(Error::InvalidContractId { contract_id }) if contract_id == "invalid");
+
+    // consignment not for the expected contract
+    let other_asset = party.issue_asset_nia(None);
+    let result = validate_consignment(
+        &consignment_path,
+        &electrum_indexer_config(),
+        &HashMap::new(),
+        None,
+        &ValidationOptions {
+            expected_asset_id: Some(other_asset.asset_id.clone()),
+            ..validation_options(Some(&txid))
+        },
+    );
+    assert_matches!(result, Err(Error::AssetIdMismatch { expected, actual }) if expected == other_asset.asset_id && actual == asset.asset_id);
 
     // indexer for another network
     let result = validate_consignment(

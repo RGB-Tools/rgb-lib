@@ -125,6 +125,11 @@ pub struct ValidationOptions {
     /// chain: it may never be broadcast, or conflict with one that is. Validation fails with an
     /// [`Error::OffchainTxidNotFound`] if the consignment has no witness with this TXID.
     pub offchain_txid: Option<String>,
+    /// ID of the asset the consignment is expected to be for, if any.
+    ///
+    /// Validation fails with an [`Error::AssetIdMismatch`] if the consignment is for another
+    /// asset, before resolving any of its witnesses.
+    pub expected_asset_id: Option<String>,
 }
 
 #[cfg_attr(
@@ -798,6 +803,15 @@ fn validate_consignment_file(
         .as_deref()
         .map(|txid| RgbTxid::from_str(txid).map_err(|_| Error::InvalidTxid))
         .transpose()?;
+    let expected_asset_id = options
+        .expected_asset_id
+        .as_deref()
+        .map(|asset_id| {
+            ContractId::from_str(asset_id).map_err(|_| Error::InvalidContractId {
+                contract_id: asset_id.to_string(),
+            })
+        })
+        .transpose()?;
     match UniversalFile::load_file(consignment_path) {
         Ok(UniversalFile::Transfer(consignment)) => validate_loaded_consignment(
             &consignment,
@@ -806,6 +820,7 @@ fn validate_consignment_file(
             reject_list_resolver,
             safe_height,
             offchain_witness_id,
+            expected_asset_id,
             options,
         ),
         Ok(UniversalFile::Contract(consignment)) => validate_loaded_consignment(
@@ -815,6 +830,7 @@ fn validate_consignment_file(
             reject_list_resolver,
             safe_height,
             offchain_witness_id,
+            expected_asset_id,
             options,
         ),
         _ => Err(Error::InvalidConsignment),
@@ -830,8 +846,18 @@ fn validate_loaded_consignment<const TRANSFER: bool>(
     reject_list_resolver: Option<&dyn ResolveRejectList>,
     safe_height: Option<NonZeroU32>,
     offchain_witness_id: Option<RgbTxid>,
+    expected_asset_id: Option<ContractId>,
     options: &ValidationOptions,
 ) -> Result<ConsignmentValidation, Error> {
+    if let Some(expected) = expected_asset_id
+        && consignment.contract_id() != expected
+    {
+        return Err(Error::AssetIdMismatch {
+            expected: expected.to_string(),
+            actual: consignment.contract_id().to_string(),
+        });
+    }
+
     // a TXID matching no witness would silently fall back to the resolver. This is generic over
     // the consignment kind only for simplicity: a contract consignment carries the genesis only
     // (validation refuses one with bundles), so it has no witness and any offchain TXID is refused
@@ -1493,6 +1519,7 @@ pub(crate) mod tests {
         let options = ValidationOptions {
             bitcoin_network: BitcoinNetwork::Regtest,
             offchain_txid: None,
+            expected_asset_id: None,
         };
         let result = validate_consignment(
             "unused",
