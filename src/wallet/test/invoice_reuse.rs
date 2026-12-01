@@ -34,6 +34,7 @@ fn reusable_receive(
             Some(party.online),
             None,
             Assignment::Any,
+            ReceiveAmountPolicy::Whatever,
             default_rcv_expiration(),
             TRANSPORT_ENDPOINTS.clone(),
             MIN_CONFIRMATIONS,
@@ -46,6 +47,7 @@ fn reusable_receive(
             Some(party.online),
             None,
             Assignment::Any,
+            ReceiveAmountPolicy::Whatever,
             default_rcv_expiration(),
             TRANSPORT_ENDPOINTS.clone(),
             MIN_CONFIRMATIONS,
@@ -163,6 +165,83 @@ fn reusable_blind_invoice() {
 #[parallel]
 fn reusable_witness_invoice() {
     send_twice_to_reusable_invoice(true);
+}
+
+/// Each transfer to a reusable invoice is checked against its receive amount policy.
+#[cfg(feature = "electrum")]
+#[test]
+#[parallel]
+fn reusable_invoice_receive_amount_policy() {
+    initialize();
+
+    let amount: u64 = 66;
+
+    let mut party = get_funded_party!();
+    let mut rcv_party = get_funded_party!();
+
+    // an allocation per transfer, as the change of a pending transfer is not spendable yet
+    let asset = party.issue_asset_nia(Some(&[AMOUNT, AMOUNT * 2, AMOUNT * 3]));
+
+    let receive_data = rcv_party
+        .wallet
+        .blind_receive(
+            Some(rcv_party.online),
+            None,
+            Assignment::Fungible(amount),
+            ReceiveAmountPolicy::Exact,
+            default_rcv_expiration(),
+            TRANSPORT_ENDPOINTS.clone(),
+            MIN_CONFIRMATIONS,
+            None,
+            Some(3),
+        )
+        .unwrap();
+
+    // no blocks are mined (e.g. by other tests) until the 3rd transfer has been accepted
+    let guard = stop_mining();
+
+    // the 1st transfer pays the requested amount and is accepted
+    let recipient_map = reuse_recipient_map(&asset.asset_id, &receive_data, amount, false);
+    let txid_1 = party.send_retry(&recipient_map);
+    rcv_party.wait_for_refresh(None);
+    party.wait_for_refresh(Some(&asset.asset_id));
+    assert!(party.check_test_transfer_status_sender(&txid_1, TransferStatus::WaitingConfirmations));
+
+    // the 2nd transfer pays another amount and is refused
+    let recipient_map = reuse_recipient_map(&asset.asset_id, &receive_data, amount + 1, false);
+    let txid_2 = party.send_retry(&recipient_map);
+    rcv_party.wait_for_refresh(None);
+    party.wait_for_refresh(Some(&asset.asset_id));
+    assert!(party.check_test_transfer_status_sender(&txid_2, TransferStatus::Failed));
+    let failed = incoming_transfers(&rcv_party, None, TransferStatus::Failed);
+    assert_eq!(failed.len(), 1);
+    assert_eq!(
+        failed[0].receive_amount_policy,
+        Some(ReceiveAmountPolicy::Exact)
+    );
+
+    // the 3rd transfer pays the requested amount again and is accepted, so the 2nd was refused
+    // for its amount
+    let recipient_map = reuse_recipient_map(&asset.asset_id, &receive_data, amount, false);
+    let txid_3 = party.send_retry(&recipient_map);
+    rcv_party.wait_for_refresh(None);
+    party.wait_for_refresh(Some(&asset.asset_id));
+    assert!(party.check_test_transfer_status_sender(&txid_3, TransferStatus::WaitingConfirmations));
+
+    // the 1st and 3rd transfers settle
+    drop(guard);
+    mine(false);
+    rcv_party.wait_for_refresh(None);
+    party.wait_for_refresh(Some(&asset.asset_id));
+    assert!(party.check_test_transfer_status_sender(&txid_1, TransferStatus::Settled));
+    assert!(party.check_test_transfer_status_sender(&txid_3, TransferStatus::Settled));
+    let settled = incoming_transfers(&rcv_party, Some(&asset.asset_id), TransferStatus::Settled);
+    assert_eq!(settled.len(), 2);
+    assert!(
+        settled
+            .iter()
+            .all(|t| t.assignments == vec![Assignment::Fungible(amount)])
+    );
 }
 
 /// A copy of a transfer (the same payment posted with a different sender key) to a reusable
@@ -553,6 +632,7 @@ fn reusable_invoice_transfers_deleted_after_deadline() {
             Some(rcv_party.online),
             None,
             Assignment::Any,
+            ReceiveAmountPolicy::Whatever,
             expiration as u64,
             TRANSPORT_ENDPOINTS.clone(),
             MIN_CONFIRMATIONS,
@@ -657,6 +737,7 @@ fn reuse_fail() {
         None,
         None,
         Assignment::Any,
+        ReceiveAmountPolicy::Whatever,
         default_rcv_expiration(),
         vec![],
         MIN_CONFIRMATIONS,
@@ -668,6 +749,7 @@ fn reuse_fail() {
         None,
         None,
         Assignment::Any,
+        ReceiveAmountPolicy::Whatever,
         default_rcv_expiration(),
         vec![],
         MIN_CONFIRMATIONS,

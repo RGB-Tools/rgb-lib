@@ -320,6 +320,39 @@ impl ColoringType {
 }
 
 #[cfg(feature = "wallet")]
+/// Choice of policy to apply when receiving a transfer, based on the RGB amount.
+///
+/// A mint (a BFA transfer backed by a lock on another chain) has to pay exactly the amount the
+/// invoice requests, if it requests one, regardless of the policy: the receiver makes the lock,
+/// which has to match the amount minted, so receiving more would mean locking more.
+///
+/// A transfer the policy refuses is failed. The amount and type of a donation aren't checked (other
+/// checks still apply): the sender broadcasts it without waiting for the recipient to accept it, so
+/// refusing it wouldn't stop it, it would only leave the allocations it pays untracked. As the
+/// sender chooses to donate, a settled transfer doesn't guarantee the requested assignment was
+/// received: compare its assignments with the requested one to know what was.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize, EnumIter, DeriveActiveEnum,
+)]
+#[sea_orm(rs_type = "u8", db_type = "TinyUnsigned")]
+pub enum ReceiveAmountPolicy {
+    /// Any received amount will be accepted, regardless of the amount that has been specified in
+    /// the invoice.
+    #[sea_orm(num_value = 1)]
+    Whatever = 1,
+    /// If the received amount is different from the requested one, the transfer will be refused.
+    /// This value requires a non-zero amount in the invoice, otherwise
+    /// [`Error::NoReceiveAmount`](crate::Error::NoReceiveAmount) is returned.
+    #[sea_orm(num_value = 2)]
+    Exact = 2,
+    /// If the received amount is lower than the requested one, the transfer will be refused. This
+    /// value requires a non-zero amount in the invoice, otherwise
+    /// [`Error::NoReceiveAmount`](crate::Error::NoReceiveAmount) is returned.
+    #[sea_orm(num_value = 3)]
+    AtLeast = 3,
+}
+
+#[cfg(feature = "wallet")]
 /// The type of an RGB recipient.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub enum RecipientTypeFull {
@@ -599,6 +632,19 @@ impl Assignment {
             Self::MintRight => Some(RGB_STATE_MINT_RIGHT),
             Self::Any => None,
         }
+    }
+
+    // the amount of an assignment, if it has one
+    pub(crate) fn amount(&self) -> Option<u64> {
+        match self {
+            Self::Fungible(amt) | Self::InflationRight(amt) => Some(*amt),
+            _ => None,
+        }
+    }
+
+    // the amount requested by an invoice, if any (a zero amount means any amount)
+    pub(crate) fn requested_amount(&self) -> Option<u64> {
+        self.amount().filter(|a| *a > 0)
     }
 
     pub(crate) fn main_amount(&self) -> u64 {
@@ -927,6 +973,26 @@ mod tests {
         assert_eq!(Assignment::LinkRight.main_amount(), 0);
         assert_eq!(Assignment::MintRight.main_amount(), 0);
         assert_eq!(Assignment::Any.main_amount(), 0);
+
+        // amount
+        assert_eq!(Assignment::Fungible(100).amount(), Some(100));
+        assert_eq!(Assignment::Fungible(0).amount(), Some(0));
+        assert_eq!(Assignment::InflationRight(500).amount(), Some(500));
+        assert_eq!(Assignment::NonFungible.amount(), None);
+        assert_eq!(Assignment::LinkRight.amount(), None);
+        assert_eq!(Assignment::MintRight.amount(), None);
+        assert_eq!(Assignment::Any.amount(), None);
+
+        // requested amount
+        assert_eq!(Assignment::Fungible(100).requested_amount(), Some(100));
+        assert_eq!(Assignment::Fungible(0).requested_amount(), None);
+        assert_eq!(
+            Assignment::InflationRight(500).requested_amount(),
+            Some(500)
+        );
+        assert_eq!(Assignment::InflationRight(0).requested_amount(), None);
+        assert_eq!(Assignment::NonFungible.requested_amount(), None);
+        assert_eq!(Assignment::Any.requested_amount(), None);
     }
 
     #[test]

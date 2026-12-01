@@ -795,6 +795,10 @@ pub enum Error {
     #[error("Issuance request with zero mint rights")]
     NoMintRights,
 
+    /// A receive amount policy different from `Whatever` requires a non-zero amount in the invoice
+    #[error("The receive amount policy requires a non-zero amount to be specified")]
+    NoReceiveAmount,
+
     /// The asset has a reject list, but no reject list resolver was provided to read it (see
     /// [`validate_consignment_with_resolver`](crate::no_wallet::validate_consignment_with_resolver))
     #[error("No reject list resolver provided to read the asset's reject list")]

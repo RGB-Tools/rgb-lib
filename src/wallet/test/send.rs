@@ -341,6 +341,7 @@ fn encryption_variants() {
                 Some(rcv_party.online),
                 None,
                 Assignment::Any,
+                ReceiveAmountPolicy::Whatever,
                 default_rcv_expiration(),
                 TRANSPORT_ENDPOINTS.clone(),
                 MIN_CONFIRMATIONS,
@@ -2955,6 +2956,7 @@ fn recipient_refuses_tampered_consignment() {
             Some(rcv_party.online),
             None,
             Assignment::Any,
+            ReceiveAmountPolicy::Whatever,
             default_rcv_expiration(),
             TRANSPORT_ENDPOINTS.clone(),
             MIN_CONFIRMATIONS,
@@ -3026,6 +3028,7 @@ fn recipient_refuses_consignment_not_paying_it() {
             Some(rcv_party_2.online),
             None,
             Assignment::Any,
+            ReceiveAmountPolicy::Whatever,
             default_rcv_expiration(),
             TRANSPORT_ENDPOINTS.clone(),
             MIN_CONFIRMATIONS,
@@ -4269,6 +4272,7 @@ fn fail() {
         Some(rcv_party.online),
         None,
         Assignment::Any,
+        ReceiveAmountPolicy::Whatever,
         default_rcv_expiration(),
         transport_endpoints,
         MIN_CONFIRMATIONS,
@@ -6529,6 +6533,7 @@ fn receive_assignment_of_another_type() {
                 Some(rcv_party.online),
                 None,
                 assignment,
+                ReceiveAmountPolicy::Whatever,
                 default_rcv_expiration(),
                 TRANSPORT_ENDPOINTS.clone(),
                 MIN_CONFIRMATIONS,
@@ -6621,6 +6626,153 @@ fn receive_assignment_of_another_type() {
     assert!(party.check_test_transfer_status_sender(&txid, TransferStatus::WaitingConfirmations));
 }
 
+#[cfg(feature = "electrum")]
+#[test]
+#[parallel]
+fn receive_amount_policy() {
+    initialize();
+
+    let amount: u64 = 66;
+
+    // wallets
+    let mut party = get_funded_party!();
+    let mut rcv_party = get_funded_party!();
+
+    // issue
+    let asset = party.issue_asset_nia(None);
+
+    let receive = |party: &mut SinglesigParty, blind: bool, receive_amount_policy| {
+        let online = Some(party.online);
+        if blind {
+            party.wallet.blind_receive(
+                online,
+                None,
+                Assignment::Fungible(amount),
+                receive_amount_policy,
+                default_rcv_expiration(),
+                TRANSPORT_ENDPOINTS.clone(),
+                MIN_CONFIRMATIONS,
+                None,
+                None,
+            )
+        } else {
+            party.wallet.witness_receive(
+                online,
+                None,
+                Assignment::Fungible(amount),
+                receive_amount_policy,
+                default_rcv_expiration(),
+                TRANSPORT_ENDPOINTS.clone(),
+                MIN_CONFIRMATIONS,
+                None,
+                None,
+                None,
+            )
+        }
+        .unwrap()
+    };
+    // the transfer received by a receive, checking it ended with the given status
+    let check_transfer = |party: &SinglesigParty, receive_data: &ReceiveData, status| {
+        let transfer = party
+            .list_transfers_filtered(AssetFilter::AnyOrNone, TransferScope::All)
+            .into_iter()
+            .find(|t| t.recipient_id.as_ref() == Some(&receive_data.recipient_id))
+            .unwrap();
+        assert_eq!(transfer.status, status);
+        transfer
+    };
+
+    // refused: exact underpaid (blind), exact overpaid (witness), at least underpaid (witness)
+    let exact_under = receive(&mut rcv_party, true, ReceiveAmountPolicy::Exact);
+    let exact_over = receive(&mut rcv_party, false, ReceiveAmountPolicy::Exact);
+    let at_least_under = receive(&mut rcv_party, false, ReceiveAmountPolicy::AtLeast);
+    let recipient_map = HashMap::from([(
+        asset.asset_id.clone(),
+        vec![
+            blind_recipient(&exact_under, Assignment::Fungible(amount - 1)),
+            witness_recipient(&exact_over, Assignment::Fungible(amount + 1), 1000),
+            witness_recipient(&at_least_under, Assignment::Fungible(amount - 1), 1000),
+        ],
+    )]);
+    let txid = party.send_retry(&recipient_map);
+    assert!(!txid.is_empty());
+
+    // transfers progress to status Failed after a refresh
+    rcv_party.wait_for_refresh(None);
+    party.wait_for_refresh(Some(&asset.asset_id));
+    // showing the policy they were checked against
+    for (receive_data, policy) in [
+        (&exact_under, ReceiveAmountPolicy::Exact),
+        (&exact_over, ReceiveAmountPolicy::Exact),
+        (&at_least_under, ReceiveAmountPolicy::AtLeast),
+    ] {
+        let transfer = check_transfer(&rcv_party, receive_data, TransferStatus::Failed);
+        assert_eq!(transfer.receive_amount_policy, Some(policy));
+    }
+    assert!(party.check_test_transfer_status_sender(&txid, TransferStatus::Failed));
+
+    // accepted: exact (blind), at least overpaid (witness), whatever underpaid (witness)
+    let exact = receive(&mut rcv_party, true, ReceiveAmountPolicy::Exact);
+    let at_least_over = receive(&mut rcv_party, false, ReceiveAmountPolicy::AtLeast);
+    let whatever_under = receive(&mut rcv_party, false, ReceiveAmountPolicy::Whatever);
+    let recipient_map = HashMap::from([(
+        asset.asset_id.clone(),
+        vec![
+            blind_recipient(&exact, Assignment::Fungible(amount)),
+            witness_recipient(&at_least_over, Assignment::Fungible(amount + 1), 1000),
+            witness_recipient(&whatever_under, Assignment::Fungible(amount - 1), 1000),
+        ],
+    )]);
+    let txid = party.send_retry(&recipient_map);
+    assert!(!txid.is_empty());
+
+    // transfers settle
+    rcv_party.wait_for_refresh(None);
+    party.wait_for_refresh(Some(&asset.asset_id));
+    mine(false);
+    rcv_party.wait_for_refresh(Some(&asset.asset_id));
+    party.wait_for_refresh(Some(&asset.asset_id));
+    // each crediting the amount sent to it
+    for (receive_data, sent) in [
+        (&exact, amount),
+        (&at_least_over, amount + 1),
+        (&whatever_under, amount - 1),
+    ] {
+        let transfer = check_transfer(&rcv_party, receive_data, TransferStatus::Settled);
+        assert_eq!(transfer.assignments, vec![Assignment::Fungible(sent)]);
+    }
+    assert!(party.check_test_transfer_status_sender(&txid, TransferStatus::Settled));
+    let balance = rcv_party.get_asset_balance(&asset.asset_id);
+    assert_eq!(balance.settled, amount * 3);
+
+    // a donation is accepted regardless of the policy, as it's already broadcast
+    let donated = receive(&mut rcv_party, true, ReceiveAmountPolicy::Exact);
+    let recipient_map =
+        blind_recipient_map(&asset.asset_id, &donated, Assignment::Fungible(amount - 1));
+    let txid = party
+        .wallet
+        .send(
+            party.online,
+            recipient_map,
+            true,
+            FEE_RATE,
+            MIN_CONFIRMATIONS,
+            default_send_expiration(),
+            Some(PROXY_ENDPOINT.clone()),
+        )
+        .unwrap()
+        .txid;
+    rcv_party.wait_for_refresh(None);
+    mine(false);
+    rcv_party.wait_for_refresh(Some(&asset.asset_id));
+    party.wait_for_refresh(Some(&asset.asset_id));
+    let transfer = check_transfer(&rcv_party, &donated, TransferStatus::Settled);
+    assert_eq!(transfer.assignments, vec![Assignment::Fungible(amount - 1)]);
+    assert!(party.check_test_transfer_status_sender(&txid, TransferStatus::Settled));
+    let balance = rcv_party.get_asset_balance(&asset.asset_id);
+    assert_eq!(balance.settled, amount * 4 - 1);
+}
+
 #[cfg(feature = "_online")]
 fn min_confirmations_common(
     party: &mut SinglesigParty,
@@ -6647,6 +6799,7 @@ fn min_confirmations_common(
             Some(rcv_party.online),
             None,
             Assignment::Any,
+            ReceiveAmountPolicy::Whatever,
             default_rcv_expiration(),
             TRANSPORT_ENDPOINTS.clone(),
             min_confirmations,
@@ -6741,6 +6894,7 @@ fn min_confirmations_common(
             Some(rcv_party.online),
             None,
             Assignment::Any,
+            ReceiveAmountPolicy::Whatever,
             default_rcv_expiration(),
             TRANSPORT_ENDPOINTS.clone(),
             min_confirmations,
@@ -9206,6 +9360,7 @@ fn blinded_change_failed_xfer() {
             Some(party_2.online),
             None,
             Assignment::Any,
+            ReceiveAmountPolicy::Whatever,
             default_rcv_expiration(), // v1.0: keep the proxy reservation valid for the send; the recipient is failed via its explicit batch idx (is_fallible, no expiry needed)
             TRANSPORT_ENDPOINTS.clone(),
             MIN_CONFIRMATIONS,
@@ -9363,6 +9518,7 @@ fn blinded_change_send_begin_only() {
             Some(party_2.online),
             None,
             Assignment::Any,
+            ReceiveAmountPolicy::Whatever,
             default_rcv_expiration(), // v1.0: keep the proxy reservation valid for the send; the recipient is failed via its explicit batch idx (is_fallible, no expiry needed)
             TRANSPORT_ENDPOINTS.clone(),
             MIN_CONFIRMATIONS,
@@ -9522,6 +9678,7 @@ fn donation_recipient_nack() {
             Some(party_2.online),
             None,
             Assignment::Any,
+            ReceiveAmountPolicy::Whatever,
             default_rcv_expiration(), // v1.0: keep the proxy reservation valid for the send; the recipient is failed via its explicit batch idx (is_fallible, no expiry needed)
             TRANSPORT_ENDPOINTS.clone(),
             MIN_CONFIRMATIONS,
@@ -10367,6 +10524,7 @@ fn unsafe_history_waits_for_safe_height() {
             Some(party_2.online),
             None,
             Assignment::Any,
+            ReceiveAmountPolicy::Whatever,
             (now().unix_timestamp() + DURATION_RCV_TRANSFER as i64) as u64,
             vec![],
             2,
@@ -10555,6 +10713,7 @@ fn out_of_band_success() {
             Some(rcv_party.online),
             None,
             Assignment::Any,
+            ReceiveAmountPolicy::Whatever,
             default_rcv_expiration(),
             vec![],
             MIN_CONFIRMATIONS,
@@ -10568,6 +10727,7 @@ fn out_of_band_success() {
             Some(rcv_party.online),
             None,
             Assignment::Any,
+            ReceiveAmountPolicy::Whatever,
             default_rcv_expiration(),
             vec![],
             MIN_CONFIRMATIONS,
@@ -10728,6 +10888,7 @@ fn out_of_band_fail() {
             Some(rcv_party.online),
             None,
             Assignment::Any,
+            ReceiveAmountPolicy::Whatever,
             default_rcv_expiration(),
             vec![],
             MIN_CONFIRMATIONS,
@@ -10847,6 +11008,7 @@ fn out_of_band_fail() {
             Some(rcv_party.online),
             None,
             Assignment::Any,
+            ReceiveAmountPolicy::Whatever,
             default_rcv_expiration(),
             vec![],
             MIN_CONFIRMATIONS,
@@ -10931,6 +11093,7 @@ fn out_of_band_fail() {
             Some(rcv_party.online),
             None,
             Assignment::Any,
+            ReceiveAmountPolicy::Whatever,
             default_rcv_expiration(),
             vec![],
             MIN_CONFIRMATIONS,
@@ -11016,6 +11179,7 @@ fn out_of_band_media() {
             Some(rcv_party.online),
             None,
             Assignment::Any,
+            ReceiveAmountPolicy::Whatever,
             default_rcv_expiration(),
             vec![],
             MIN_CONFIRMATIONS,
@@ -11029,6 +11193,7 @@ fn out_of_band_media() {
             Some(rcv_party.online),
             None,
             Assignment::Any,
+            ReceiveAmountPolicy::Whatever,
             default_rcv_expiration(),
             vec![],
             MIN_CONFIRMATIONS,
@@ -11042,6 +11207,7 @@ fn out_of_band_media() {
             Some(rcv_party.online),
             None,
             Assignment::Any,
+            ReceiveAmountPolicy::Whatever,
             default_rcv_expiration(),
             vec![],
             MIN_CONFIRMATIONS,
@@ -11172,6 +11338,7 @@ fn out_of_band_media_cleanup() {
             Some(rcv_party.online),
             None,
             Assignment::Any,
+            ReceiveAmountPolicy::Whatever,
             default_rcv_expiration(),
             vec![],
             MIN_CONFIRMATIONS,
@@ -11373,6 +11540,7 @@ fn out_of_band_mixed_batch() {
             Some(rcv_out_of_band.online),
             None,
             Assignment::Any,
+            ReceiveAmountPolicy::Whatever,
             default_rcv_expiration(),
             vec![],
             MIN_CONFIRMATIONS,
@@ -11515,6 +11683,7 @@ fn out_of_band_consignment_multiple_receives() {
             Some(rcv_party.online),
             None,
             Assignment::Any,
+            ReceiveAmountPolicy::Whatever,
             default_rcv_expiration(),
             vec![],
             MIN_CONFIRMATIONS,
@@ -11528,6 +11697,7 @@ fn out_of_band_consignment_multiple_receives() {
             Some(rcv_party.online),
             None,
             Assignment::Any,
+            ReceiveAmountPolicy::Whatever,
             default_rcv_expiration(),
             vec![],
             MIN_CONFIRMATIONS,

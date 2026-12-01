@@ -1616,12 +1616,13 @@ fn received_mint_amount() {
 
     let mut party = get_funded_party!();
     let mut rcv_party = get_funded_party!();
-    let asset = party.issue_asset_bfa(3, bridge_contract.address.clone(), None);
+    let asset = party.issue_asset_bfa(4, bridge_contract.address.clone(), None);
 
     // invoices requesting an amount
     let mint_to_invoice = |party: &mut SinglesigParty,
                            rcv_party: &mut SinglesigParty,
                            requested: u64,
+                           receive_amount_policy: ReceiveAmountPolicy,
                            minted: u64| {
         let receive_data = rcv_party
             .wallet
@@ -1629,6 +1630,7 @@ fn received_mint_amount() {
                 Some(rcv_party.online),
                 None,
                 Assignment::Fungible(requested),
+                receive_amount_policy,
                 default_rcv_expiration(),
                 TRANSPORT_ENDPOINTS.clone(),
                 MIN_CONFIRMATIONS,
@@ -1650,24 +1652,37 @@ fn received_mint_amount() {
         receive_data
     };
 
-    // a mint of another amount than the requested one is refused before the lock is made
-    let receive_data = mint_to_invoice(&mut party, &mut rcv_party, AMOUNT, AMOUNT + 1);
-    assert!(
-        rcv_party.check_test_transfer_status_recipient(
+    // a mint of another amount than the requested one is refused before the lock is made, even
+    // when the receive amount policy would accept more
+    for receive_amount_policy in [ReceiveAmountPolicy::Whatever, ReceiveAmountPolicy::AtLeast] {
+        let receive_data = mint_to_invoice(
+            &mut party,
+            &mut rcv_party,
+            AMOUNT,
+            receive_amount_policy,
+            AMOUNT + 1,
+        );
+        assert!(rcv_party.check_test_transfer_status_recipient(
             &receive_data.recipient_id,
             TransferStatus::Failed
-        )
-    );
-    assert!(
-        rcv_party
-            .wallet
-            .get_received_mint(receive_data.recipient_id.clone())
-            .unwrap()
-            .is_empty()
-    );
+        ));
+        assert!(
+            rcv_party
+                .wallet
+                .get_received_mint(receive_data.recipient_id.clone())
+                .unwrap()
+                .is_empty()
+        );
+    }
 
     // a mint of the requested amount is checked and waits for its lock
-    let receive_data = mint_to_invoice(&mut party, &mut rcv_party, AMOUNT, AMOUNT);
+    let receive_data = mint_to_invoice(
+        &mut party,
+        &mut rcv_party,
+        AMOUNT,
+        ReceiveAmountPolicy::Whatever,
+        AMOUNT,
+    );
     assert!(rcv_party.check_test_transfer_status_recipient(
         &receive_data.recipient_id,
         TransferStatus::WaitingCounterparty
@@ -1702,6 +1717,7 @@ fn reused_invoice() {
             Some(rcv_party.online),
             None,
             Assignment::Any,
+            ReceiveAmountPolicy::Whatever,
             default_rcv_expiration(),
             TRANSPORT_ENDPOINTS.clone(),
             MIN_CONFIRMATIONS,
@@ -1885,6 +1901,7 @@ fn mint_checked_by_fail_all() {
             Some(rcv_party.online),
             None,
             Assignment::Any,
+            ReceiveAmountPolicy::Whatever,
             expiration as u64,
             TRANSPORT_ENDPOINTS.clone(),
             MIN_CONFIRMATIONS,
@@ -3080,6 +3097,7 @@ fn receive_mint_right_on_utxo_with_one() {
             Some(rcv_party.online),
             Some(asset_id.to_string()),
             Assignment::MintRight,
+            ReceiveAmountPolicy::Whatever,
             default_rcv_expiration(),
             TRANSPORT_ENDPOINTS.clone(),
             MIN_CONFIRMATIONS,

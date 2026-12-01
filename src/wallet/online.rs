@@ -2070,9 +2070,24 @@ pub trait WalletOnline: WalletOffline {
     }
 
     // check that the assignment received is of the type requested by the invoice, which is a
-    // concrete one (not `Assignment::Any`)
-    fn received_matches_requested(requested: &Assignment, received: &Assignment) -> bool {
-        std::mem::discriminant(received) == std::mem::discriminant(requested)
+    // concrete one (not `Assignment::Any`), and that its amount satisfies the receive amount policy
+    // (a zero amount means any amount)
+    fn received_matches_requested(
+        requested: &Assignment,
+        receive_amount_policy: ReceiveAmountPolicy,
+        received: &Assignment,
+    ) -> bool {
+        if std::mem::discriminant(received) != std::mem::discriminant(requested) {
+            return false;
+        }
+        let Some(requested_amt) = requested.requested_amount() else {
+            return true;
+        };
+        match receive_amount_policy {
+            ReceiveAmountPolicy::Whatever => true,
+            ReceiveAmountPolicy::Exact => received.amount() == Some(requested_amt),
+            ReceiveAmountPolicy::AtLeast => received.amount().is_some_and(|a| a >= requested_amt),
+        }
     }
 
     // extract the assignments in a single bundle that pay the recipient at `payment_seal`
@@ -3038,6 +3053,7 @@ pub trait WalletOnline: WalletOffline {
         let transfer_idx = txn.set_transfer(DbTransferActMod {
             asset_transfer_idx: ActiveValue::Set(asset_transfer_idx),
             requested_assignment: ActiveValue::Set(first.requested_assignment.clone()),
+            receive_amount_policy: ActiveValue::Set(first.receive_amount_policy),
             recipient_id: ActiveValue::Set(Some(recipient_id.clone())),
             recipient_type: ActiveValue::Set(Some(recipient_type)),
             invoice_string: ActiveValue::Set(first.invoice_string.clone()),
@@ -3487,27 +3503,6 @@ pub trait WalletOnline: WalletOffline {
         Ok(valid_consignment)
     }
 
-    /// Whether a received mint pays what the invoice requests, if it requests anything: the lock
-    /// on the external chain has to match the amount minted, so a mint of another amount than the
-    /// agreed one is refused before the lock is made.
-    ///
-    /// A mint only pays a fungible amount, so an invoice requesting any other assignment (e.g. a
-    /// right) can't be paid by one.
-    fn mint_pays_requested(transfer: &DbTransfer, receiving: &HashMap<Opout, Assignment>) -> bool {
-        match transfer.requested_assignment {
-            // an invoice asking for a specific amount has to be paid exactly that
-            Some(Assignment::Fungible(requested)) if requested > 0 => {
-                receiving.values().map(|a| a.main_amount()).sum::<u64>() == requested
-            }
-            // one asking for the fungible state with no amount (`Fungible(0)`), or for no state at
-            // all (`Any`), is paid by any amount, as is a transfer that requested nothing (an
-            // issuance, which never receives a mint)
-            Some(Assignment::Fungible(_) | Assignment::Any) | None => true,
-            // a mint pays neither a right nor a non-fungible allocation
-            Some(_) => false,
-        }
-    }
-
     fn save_received_mint(
         &self,
         transfer: &DbTransfer,
@@ -3768,25 +3763,46 @@ pub trait WalletOnline: WalletOffline {
             refuse!();
         }
 
-        // what is received has to be of the type the invoice requests, if it requests one. The type
-        // of a donation isn't checked, as the sender has broadcast it already: refusing it wouldn't
-        // stop it, it would only leave the allocations it pays untracked
-        if Self::donation_signed_tx(&paying_bundle.tx).is_none()
+        // the mint paying this recipient, if any
+        let paying_opid = paying_mint_opid(
+            asset_schema,
+            paying_bundle,
+            receiving.keys().map(|opout| opout.op),
+        );
+
+        // what is received has to be of the type the invoice requests, if it requests one, and
+        // satisfy its receive amount policy. A mint has to pay exactly the requested amount,
+        // regardless of the policy, as the lock made by the recipient has to match the amount
+        // minted. A donation is accepted without these checks, as the sender has broadcast it
+        // already: refusing it wouldn't stop it, it would only leave the allocations it pays
+        // untracked
+        let receive_amount_policy = if paying_opid.is_some() {
+            Some(ReceiveAmountPolicy::Exact)
+        } else if Self::donation_signed_tx(&paying_bundle.tx).is_some() {
+            None
+        } else {
+            Some(
+                transfer
+                    .receive_amount_policy
+                    .unwrap_or(ReceiveAmountPolicy::Whatever),
+            )
+        };
+        if let Some(receive_amount_policy) = receive_amount_policy
             && let Some(requested) = transfer
             .requested_assignment
             .as_ref()
             .filter(|a| **a != Assignment::Any)
             // a single allocation pays the invoice (only tests may let more than one through)
-            && !receiving
-                .values()
-                .next()
-                .is_some_and(|received| Self::received_matches_requested(requested, received))
+            && !receiving.values().next().is_some_and(|received| {
+                Self::received_matches_requested(requested, receive_amount_policy, received)
+            })
         {
             error!(
                 self.logger(),
-                "Received assignments {:?} don't match the requested one {:?}",
+                "Received assignments {:?} don't match the requested one {:?} with policy {:?}",
                 receiving.values(),
                 transfer.requested_assignment,
+                receive_amount_policy,
             );
             refuse!();
         }
@@ -3797,14 +3813,10 @@ pub trait WalletOnline: WalletOffline {
         // out-of-band receive is processed only when its consignment is provided, so nothing would
         // end the wait for the lock; unless the recipient receives the whole amount minted, which
         // the lock has to match, as otherwise the recipient making the lock would also pay for
-        // allocations it doesn't receive (e.g. kept by the minter); unless it pays the amount the
-        // invoice requests
+        // allocations it doesn't receive (e.g. kept by the minter). That it pays the amount the
+        // invoice requests is checked above, with the receive amount policy
         let mut paying_claim = None;
-        if let Some(paying_opid) = paying_mint_opid(
-            asset_schema,
-            paying_bundle,
-            receiving.keys().map(|opout| opout.op),
-        ) {
+        if let Some(paying_opid) = paying_opid {
             if !self.accepts_received_mints() {
                 error!(
                     self.logger(),
@@ -3832,13 +3844,6 @@ pub trait WalletOnline: WalletOffline {
                 error!(
                     self.logger(),
                     "Mint of {minted:?} pays this recipient {received} from it, refusing it"
-                );
-                refuse!();
-            }
-            if !Self::mint_pays_requested(transfer, &receiving) {
-                error!(
-                    self.logger(),
-                    "Mint pays this recipient {received}, not the amount its invoice requests"
                 );
                 refuse!();
             }
@@ -9268,25 +9273,92 @@ mod tests {
 
     #[test]
     fn received_matches_requested() {
-        let check = |requested: Assignment, received: Assignment| {
-            Wallet::received_matches_requested(&requested, &received)
+        let check = |requested: Assignment, policy, received: Assignment| {
+            Wallet::received_matches_requested(&requested, policy, &received)
         };
 
-        // a received assignment of a type different from the requested one is refused, regardless
-        // of the amount
-        assert!(!check(
-            Assignment::Fungible(66),
-            Assignment::InflationRight(66)
-        ));
-        assert!(!check(Assignment::Fungible(66), Assignment::NonFungible));
-        assert!(!check(
-            Assignment::InflationRight(5),
-            Assignment::Fungible(5)
-        ));
-        assert!(!check(Assignment::NonFungible, Assignment::Fungible(1)));
+        // amounts
+        for (received, whatever, exact, at_least) in [
+            (65, true, false, false),
+            (66, true, true, true),
+            (67, true, false, true),
+        ] {
+            for assignment in [
+                Assignment::Fungible as fn(u64) -> Assignment,
+                Assignment::InflationRight,
+            ] {
+                let requested = assignment(66);
+                let received = assignment(received);
+                assert_eq!(
+                    check(
+                        requested.clone(),
+                        ReceiveAmountPolicy::Whatever,
+                        received.clone()
+                    ),
+                    whatever
+                );
+                assert_eq!(
+                    check(
+                        requested.clone(),
+                        ReceiveAmountPolicy::Exact,
+                        received.clone()
+                    ),
+                    exact
+                );
+                assert_eq!(
+                    check(requested, ReceiveAmountPolicy::AtLeast, received),
+                    at_least
+                );
+            }
+        }
 
-        // the same type is accepted, whatever the amount
-        assert!(check(Assignment::NonFungible, Assignment::NonFungible));
-        assert!(check(Assignment::Fungible(66), Assignment::Fungible(1)));
+        // no requested amount accepts any amount
+        for policy in [
+            ReceiveAmountPolicy::Whatever,
+            ReceiveAmountPolicy::Exact,
+            ReceiveAmountPolicy::AtLeast,
+        ] {
+            assert!(check(
+                Assignment::Fungible(0),
+                policy,
+                Assignment::Fungible(1)
+            ));
+        }
+
+        // a received assignment of a type different from the requested one is refused, regardless
+        // of the policy and of the amount
+        for policy in [
+            ReceiveAmountPolicy::Whatever,
+            ReceiveAmountPolicy::Exact,
+            ReceiveAmountPolicy::AtLeast,
+        ] {
+            assert!(!check(
+                Assignment::Fungible(66),
+                policy,
+                Assignment::InflationRight(66)
+            ));
+            assert!(!check(
+                Assignment::Fungible(66),
+                policy,
+                Assignment::NonFungible
+            ));
+            assert!(!check(
+                Assignment::InflationRight(5),
+                policy,
+                Assignment::Fungible(5)
+            ));
+            assert!(!check(
+                Assignment::NonFungible,
+                policy,
+                Assignment::Fungible(1)
+            ));
+        }
+
+        // same type without an amount is accepted
+        assert!(check(
+            Assignment::NonFungible,
+            ReceiveAmountPolicy::Whatever,
+            Assignment::NonFungible
+        ));
     }
 }

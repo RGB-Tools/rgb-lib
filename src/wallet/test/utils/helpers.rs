@@ -799,6 +799,7 @@ pub(crate) type ReceiveFn = fn(
     Option<Online>,
     Option<String>,
     Assignment,
+    ReceiveAmountPolicy,
     u64,
     Vec<String>,
     u8,
@@ -807,7 +808,9 @@ pub(crate) type ReceiveFn = fn(
 
 /// Request, with the given receive API, every assignment kind for no asset and for an asset of
 /// each schema, checking that either the request is refused as invalid or the invoice and the
-/// transfer carry the expected assignment.
+/// transfer carry the expected assignment. The [`ReceiveAmountPolicy::Exact`] policy is requested,
+/// checking it's refused for an assignment without an amount, which is then requested with
+/// [`ReceiveAmountPolicy::Whatever`].
 #[cfg(feature = "electrum")]
 pub(crate) fn check_receive_schema_assignment_combinations(
     party: &mut SinglesigParty,
@@ -832,17 +835,37 @@ pub(crate) fn check_receive_schema_assignment_combinations(
         .collect();
     for (schema, asset_id) in schemas {
         for assignment in &assignments {
-            let result = receive(
-                &mut party.wallet,
-                Some(party.online),
-                asset_id.clone(),
-                assignment.clone(),
-                default_rcv_expiration(),
-                TRANSPORT_ENDPOINTS.clone(),
-                MIN_CONFIRMATIONS,
-                None,
-            );
             let context = format!("schema {schema:?}, assignment {assignment:?}");
+            let mut receive_with_policy = |receive_amount_policy| {
+                receive(
+                    &mut party.wallet,
+                    Some(party.online),
+                    asset_id.clone(),
+                    assignment.clone(),
+                    receive_amount_policy,
+                    default_rcv_expiration(),
+                    TRANSPORT_ENDPOINTS.clone(),
+                    MIN_CONFIRMATIONS,
+                    None,
+                )
+            };
+            let mut receive_amount_policy = ReceiveAmountPolicy::Exact;
+            let mut result = receive_with_policy(receive_amount_policy);
+            // the assignments without an amount to check
+            if matches!(
+                assignment,
+                Assignment::NonFungible
+                    | Assignment::LinkRight
+                    | Assignment::MintRight
+                    | Assignment::Any
+            ) {
+                assert!(
+                    matches!(result, Err(Error::NoReceiveAmount)),
+                    "{context}: {result:?}"
+                );
+                receive_amount_policy = ReceiveAmountPolicy::Whatever;
+                result = receive_with_policy(receive_amount_policy);
+            }
             let Some(expected) = expected_receive_assignment(schema, assignment) else {
                 assert_matches!(result, Err(Error::InvalidAssignment));
                 continue;
@@ -856,6 +879,11 @@ pub(crate) fn check_receive_schema_assignment_combinations(
             assert_eq!(invoice_data.assignment, expected, "{context}");
             let transfer = party.get_test_transfer_recipient(&receive_data.recipient_id);
             assert_eq!(transfer.requested_assignment, Some(expected), "{context}");
+            assert_eq!(
+                transfer.receive_amount_policy,
+                Some(receive_amount_policy),
+                "{context}"
+            );
         }
     }
 }
