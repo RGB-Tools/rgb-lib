@@ -858,6 +858,18 @@ impl DbTxn {
     }
 
     #[cfg(feature = "_online")]
+    pub(crate) fn get_colorings_by_txo_idxs(
+        &self,
+        txo_idxs: Vec<i32>,
+    ) -> Result<Vec<DbColoring>, Error> {
+        Ok(block_on(
+            Coloring::find()
+                .filter(coloring::Column::TxoIdx.is_in(txo_idxs))
+                .all(self.inner()),
+        )?)
+    }
+
+    #[cfg(feature = "_online")]
     pub(crate) fn get_receive_colorings_by_txo_idxs(
         &self,
         txo_idxs: Vec<i32>,

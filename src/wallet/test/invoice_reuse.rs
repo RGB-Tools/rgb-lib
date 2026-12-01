@@ -819,3 +819,36 @@ fn reusable_blind_invoice_repeat_payer() {
     assert_eq!(balance.settled, amount * 2);
     assert_eq!(balance.spendable, amount * 2);
 }
+
+/// A payment to a reusable blind invoice is refused if the TX creating the blinded UTXO was
+/// replaced (RBF) before confirming, after an earlier payment to the invoice was accepted: the
+/// UTXO, which that payment refers to, is not dropped but does not exist.
+#[cfg(feature = "electrum")]
+#[test]
+#[serial]
+fn reusable_blind_invoice_utxo_replaced() {
+    initialize();
+    let amount: u64 = 66;
+    let mut party = get_funded_party!();
+    // an allocation per transfer, as the change of a pending transfer is not spendable yet
+    let asset = party.issue_asset_nia(Some(&[AMOUNT, AMOUNT * 2]));
+    let (mut rcv_party, utxo, replace) = party_with_replaceable_utxo();
+
+    // the only colored UTXO of the recipient gets blinded and receives a 1st payment
+    let receive_data = reusable_receive(&mut rcv_party, false, Some(2), None).unwrap();
+    let recipient_map = reuse_recipient_map(&asset.asset_id, &receive_data, amount, false);
+    let txid_1 = party.send_retry(&recipient_map);
+    rcv_party.wait_for_refresh(None);
+    party.wait_for_refresh(Some(&asset.asset_id));
+    assert!(party.check_test_transfer_status_sender(&txid_1, TransferStatus::WaitingConfirmations));
+
+    // the payer replaces the TX of the UTXO
+    replace();
+    rcv_party.sync_keychains(SyncStrategy::FastSync);
+    assert!(!rcv_party.listed_utxo(&utxo).unwrap().exists);
+
+    // the 2nd payment is refused
+    let txid_2 = party.send_retry(&recipient_map);
+    rcv_party.wait_for_refresh(None);
+    party.wait_for_transfer_status_sender(Some(&asset.asset_id), &txid_2, TransferStatus::Failed);
+}

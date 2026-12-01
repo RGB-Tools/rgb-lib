@@ -951,12 +951,63 @@ fn evm_chains() {
 #[cfg(feature = "electrum")]
 #[test]
 #[serial]
-fn reopen_after_receive_replaced() {
+fn receive_replaced() {
     let (party, _, _) = received_then_replaced(true);
 
     let wallet_data = party.wallet.get_wallet_data();
     let keys = party.wallet.get_keys();
     drop(party);
+    let mut reopened = offline_party!(Wallet::new(wallet_data, keys).unwrap());
+    reopened.go_online_result(false, None).unwrap();
+}
+
+/// A wallet that accepted the consignment of a witness receive and synced its output, whose TX
+/// the sender then replaces (RBF) with one not paying the receive, goes online again after being
+/// reopened.
+#[cfg(feature = "electrum")]
+#[test]
+#[serial]
+fn witness_receive_replaced() {
+    initialize();
+    let mut party = get_funded_party!();
+    let mut rcv_party = get_funded_party!();
+    let asset = party.issue_asset_nia(None);
+
+    // the replacement, spending every UTXO of the sender at a higher fee rate: signed before the
+    // send and never completed, so the sender does not know about it
+    let unsigned_psbt = party
+        .drain_to_begin_result(&miner_cli(&["getnewaddress"]), FEE_RATE * 10)
+        .unwrap();
+    let signed_psbt = party.wallet.sign_psbt(unsigned_psbt, None).unwrap();
+    let finalized: Value =
+        serde_json::from_str(&miner_cli(&["finalizepsbt", &signed_psbt])).unwrap();
+    let replacement = finalized["hex"].as_str().unwrap().to_string();
+
+    // the recipient accepts the consignment and sees the unconfirmed TX paying the receive
+    let receive_data = rcv_party.witness_receive();
+    let txid = party.send_retry(&witness_recipient_map(
+        &asset.asset_id,
+        &receive_data,
+        Assignment::Fungible(AMOUNT),
+        1000,
+    ));
+    rcv_party.wait_for_refresh(None);
+    party.wait_for_refresh(Some(&asset.asset_id));
+    let synced = || {
+        rcv_party.sync_keychains(SyncStrategy::FullSync);
+        rcv_party.listed_utxo_of_tx(&txid).unwrap().exists
+    };
+    assert!(wait_for_function(synced, 30, 500));
+
+    // the sender replaces the TX and the replacement is mined
+    miner_cli(&["sendrawtransaction", &replacement]);
+    mine(false);
+    rcv_party.sync_keychains(SyncStrategy::FastSync);
+    assert!(!rcv_party.listed_utxo_of_tx(&txid).unwrap().exists);
+
+    let wallet_data = rcv_party.wallet.get_wallet_data();
+    let keys = rcv_party.wallet.get_keys();
+    drop(rcv_party);
     let mut reopened = offline_party!(Wallet::new(wallet_data, keys).unwrap());
     reopened.go_online_result(false, None).unwrap();
 }

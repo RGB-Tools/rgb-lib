@@ -3684,6 +3684,25 @@ pub trait WalletOnline: WalletOffline {
             }
         }
 
+        // the blinded UTXO is gone, or marked as not existing, if the TX creating it was replaced
+        // before confirming. One not existing for another reason (e.g. not synced yet by this
+        // cosigner of a multisig wallet) is fine: its TX is not one the BDK wallet dropped
+        let blinded_utxo_idx = match transfer.recipient_type {
+            Some(RecipientTypeFull::Blind { ref unblinded_utxo }) => {
+                match txn.get_txo(unblinded_utxo)? {
+                    Some(txo) if txo.exists || !self.bdk_dropped_tx(&txo.txid) => Some(txo.idx),
+                    _ => {
+                        warn!(
+                            self.logger(),
+                            "The blinded UTXO {unblinded_utxo} does not exist anymore"
+                        );
+                        refuse!();
+                    }
+                }
+            }
+            _ => None,
+        };
+
         // identify what pays this recipient (with the proxy exchange, the seal blinding derived
         // from the keys of both parties), to locate the payment once the consignment is validated
         let blinding = match &mode {
@@ -4235,8 +4254,8 @@ pub trait WalletOnline: WalletOffline {
         updated_batch_transfer.txid = ActiveValue::Set(Some(txid.clone()));
 
         let utxo_idx = match transfer.recipient_type {
-            Some(RecipientTypeFull::Blind { ref unblinded_utxo }) => {
-                txn.get_txo(unblinded_utxo)?.expect("utxo must exist").idx
+            Some(RecipientTypeFull::Blind { .. }) => {
+                blinded_utxo_idx.expect("checked for blind receives")
             }
             Some(RecipientTypeFull::Witness { .. }) => {
                 let mut updated_transfer: DbTransferActMod = transfer.clone().into();

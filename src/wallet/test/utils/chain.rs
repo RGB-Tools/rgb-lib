@@ -488,26 +488,44 @@ pub(crate) fn wait_indexers_sync() {
     }
 }
 
-/// `bitcoin-cli` on the `miner` wallet of the regtest node.
-#[cfg(feature = "electrum")]
+/// Runs `bitcoin-cli` with `args` on the `miner` wallet of the regtest node, retrying while the
+/// node's RPC work queue is full, and returns its trimmed output.
+#[cfg(feature = "_online")]
 pub(crate) fn miner_cli(args: &[&str]) -> String {
-    let output = Command::new("docker")
-        .stdin(Stdio::null())
-        .arg("compose")
-        .args(bitcoin_cli())
-        .arg("-rpcwallet=miner")
-        .args(args)
-        .output()
-        .expect("failed to call bitcoin-cli");
-    assert!(output.status.success(), "{output:?}");
-    String::from_utf8(output.stdout).unwrap().trim().to_string()
+    let bitcoin_cli = bitcoin_cli();
+    let mut stdout = String::new();
+    let cmd = || {
+        let output = Command::new("docker")
+            .stdin(Stdio::null())
+            .arg("compose")
+            .args(&bitcoin_cli)
+            .arg("-rpcwallet=miner")
+            .args(args)
+            .output()
+            .expect("failed to call bitcoin-cli");
+        if output.status.success() {
+            stdout = String::from_utf8(output.stdout).unwrap().trim().to_string();
+            true
+        } else if str::from_utf8(&output.stderr)
+            .unwrap()
+            .contains(QUEUE_DEPTH_EXCEEDED)
+        {
+            false
+        } else {
+            panic!("bitcoin-cli {args:?} failed: {output:?}");
+        }
+    };
+    if !wait_for_function(cmd, 120, 500) {
+        panic!("could not call bitcoin-cli {args:?} ({QUEUE_DEPTH_EXCEEDED})");
+    }
+    stdout
 }
 
-/// A confirmed coin of the miner wallet: (txid, vout).
+/// A confirmed coin of the miner wallet worth `sats`: (txid, vout).
 #[cfg(feature = "electrum")]
-pub(crate) fn miner_coin(btc: &str) -> (String, u64) {
+pub(crate) fn miner_coin(sats: u64) -> (String, u64) {
     let address = miner_cli(&["getnewaddress"]);
-    let txid = miner_cli(&["sendtoaddress", &address, btc]);
+    let txid = send_sats_to_address(address.clone(), Some(sats));
     mine(false);
     let tx: Value = serde_json::from_str(&miner_cli(&["gettransaction", &txid])).unwrap();
     let vout = tx["details"]

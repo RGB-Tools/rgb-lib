@@ -322,42 +322,16 @@ pub(crate) fn get_funded_noutxo_party(
 }
 
 #[cfg(feature = "_online")]
-pub(crate) fn send_to_address(address: String) {
-    send_sats_to_address(address, None);
+pub(crate) fn send_to_address(address: String) -> String {
+    send_sats_to_address(address, None)
 }
 
+/// Sends `sats` (1 BTC by default) from the miner wallet to `address`, returning the txid.
 #[cfg(feature = "_online")]
-pub(crate) fn send_sats_to_address(address: String, sats: Option<u64>) {
+pub(crate) fn send_sats_to_address(address: String, sats: Option<u64>) -> String {
     let amt = BdkAmount::from_sat(sats.unwrap_or(100_000_000));
     let btc_str = amt.to_string_in(Denomination::Bitcoin);
-    let t_0 = OffsetDateTime::now_utc();
-    let bitcoin_cli = bitcoin_cli();
-    loop {
-        if (OffsetDateTime::now_utc() - t_0).as_seconds_f32() > 120.0 {
-            panic!("could not send to address ({QUEUE_DEPTH_EXCEEDED})");
-        }
-        let output = Command::new("docker")
-            .stdin(Stdio::null())
-            .arg("compose")
-            .args(&bitcoin_cli)
-            .arg("-rpcwallet=miner")
-            .arg("sendtoaddress")
-            .arg(&address)
-            .arg(&btc_str)
-            .output()
-            .expect("failed to fund wallet");
-        if !output.status.success()
-            && String::from_utf8(output.stderr)
-                .unwrap()
-                .contains(QUEUE_DEPTH_EXCEEDED)
-        {
-            eprintln!("work queue depth exceeded");
-            std::thread::sleep(std::time::Duration::from_millis(500));
-            continue;
-        }
-        assert!(output.status.success());
-        break;
-    }
+    miner_cli(&["sendtoaddress", &address, &btc_str])
 }
 
 #[cfg(feature = "_online")]
@@ -1200,77 +1174,38 @@ fn forward_to_proxy(req: &mockito::Request, body: Vec<u8>) -> Vec<u8> {
     .unwrap()
 }
 
-/// The address of one of the wallet's colored UTXOs.
-#[cfg(feature = "electrum")]
-pub(crate) fn colored_address(party: &SinglesigParty) -> String {
-    let utxo = party
-        .wallet
-        .bdk_wallet()
-        .list_unspent()
-        .find(|u| u.keychain == KeychainKind::External)
-        .expect("a colored UTXO");
-    BdkAddress::from_script(&utxo.txout.script_pubkey, BdkNetwork::Regtest)
-        .unwrap()
-        .to_string()
-}
-
-/// The full sync of both keychains a long-running service does on its refresh loop.
-#[cfg(feature = "electrum")]
-pub(crate) fn full_sync(party: &mut SinglesigParty) {
-    party.sync(SyncOptions {
-        keychain: SyncKeychain::Colored,
-        strategy: SyncStrategy::FullSync,
-    });
-    party.sync(SyncOptions {
-        keychain: SyncKeychain::Vanilla {
-            lookback: INDEXER_SYNC_LOOKBACK as u32,
-        },
-        strategy: SyncStrategy::FullSync,
-    });
-}
-
-#[cfg(feature = "electrum")]
-pub(crate) fn bdk_has_unspent(party: &SinglesigParty, outpoint: &Outpoint) -> bool {
-    party
-        .wallet
-        .bdk_wallet()
-        .list_unspent()
-        .any(|u| u.outpoint.to_string() == outpoint.to_string())
-}
-
-/// Syncs until the wallet DB holds `outpoint`.
-#[cfg(feature = "electrum")]
-pub(crate) fn sync_until_seen(party: &mut SinglesigParty, outpoint: &Outpoint) -> DbTxo {
-    for _ in 0..60 {
-        full_sync(party);
-        if let Some(txo) = party.db_txo(outpoint) {
-            return txo;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(500));
-    }
-    panic!("the wallet never saw {outpoint}");
-}
-
-/// The funder pays a colored address, the wallet syncs while the TX is unconfirmed, then the
-/// funder replaces it (RBF) and gets the replacement mined. Returns the wallet, the output the
-/// first TX paid and the replacement's txid.
+/// The payer pays the colored address of a witness receive invoice, the wallet fast syncs, as it
+/// does on its own, and sees the TX while it is unconfirmed, then the payer replaces it (RBF), gets
+/// the replacement mined and the wallet fast syncs again.
+/// Returns the wallet, the output the first TX paid and the replacement's txid.
 #[cfg(feature = "electrum")]
 pub(crate) fn received_then_replaced(
     replacement_pays_us: bool,
 ) -> (SinglesigParty, Outpoint, String) {
     initialize();
     let mut party = get_funded_party!();
-    let colored = colored_address(&party);
+    // the address a payer gets from the invoice of a witness receive
+    let colored = party.witness_receive().address.unwrap();
     let elsewhere = miner_cli(&["getnewaddress"]);
-    let coin = miner_coin("0.001");
+    let coin = miner_coin(100_000);
 
     let first = miner_send(&coin, &[(&colored, "0.00005"), (&elsewhere, "0.00094")]);
     let received = Outpoint {
         txid: first.clone(),
         vout: 0,
     };
-    let seen = sync_until_seen(&mut party, &received);
-    assert!(seen.exists && !seen.spent);
+    let mut seen = None;
+    let synced = || {
+        party.sync_keychains(SyncStrategy::FastSync);
+        seen = party.listed_utxo(&received);
+        seen.is_some()
+    };
+    assert!(
+        wait_for_function(synced, 30, 500),
+        "the wallet never saw {received}"
+    );
+    let seen = seen.unwrap();
+    assert!(seen.exists);
 
     let replacement = if replacement_pays_us {
         miner_send(&coin, &[(&colored, "0.0000033"), (&elsewhere, "0.0008967")])
@@ -1282,6 +1217,34 @@ pub(crate) fn received_then_replaced(
         miner_cli(&["gettxout", &first, "0"]).is_empty(),
         "the first TX is gone"
     );
-    full_sync(&mut party);
+    party.sync_keychains(SyncStrategy::FastSync);
     (party, received, replacement)
+}
+
+/// A wallet whose only colored UTXO is unconfirmed and was created by a payer, who can replace
+/// its TX: the payer pays the address of a witness receive the wallet then fails, so the UTXO is
+/// not kept for it anymore and a blind receive can pick it. Returns the wallet, the UTXO and the
+/// replacement, a TX not paying the wallet that is yet to be broadcast.
+#[cfg(feature = "electrum")]
+pub(crate) fn party_with_replaceable_utxo() -> (SinglesigParty, Outpoint, impl FnOnce()) {
+    let mut party = get_funded_noutxo_party!();
+    let receive_data = party.witness_receive();
+    let colored = receive_data.address.unwrap();
+    let elsewhere = miner_cli(&["getnewaddress"]);
+    let coin = miner_coin(100_000);
+
+    let txid = miner_send(&coin, &[(&colored, "0.00005"), (&elsewhere, "0.00094")]);
+    let utxo = Outpoint { txid, vout: 0 };
+    let synced = || {
+        party.sync_keychains(SyncStrategy::FastSync);
+        party.listed_utxo(&utxo).is_some_and(|u| u.exists)
+    };
+    assert!(wait_for_function(synced, 30, 500));
+    assert!(party.fail_transfers_single(receive_data.batch_transfer_idx));
+
+    let replace = move || {
+        miner_send(&coin, &[(&elsewhere, "0.0009")]);
+        mine(false);
+    };
+    (party, utxo, replace)
 }

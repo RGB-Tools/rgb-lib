@@ -1151,3 +1151,40 @@ fn ack_failure_no_duplicate_colorings() {
         }
     );
 }
+
+/// The consignment of a blind receive is refused if the TX creating the blinded UTXO was replaced
+/// (RBF) before confirming, and its asset is not registered.
+#[cfg(feature = "electrum")]
+#[test]
+#[serial]
+fn blinded_utxo_replaced() {
+    initialize();
+    let mut party = get_funded_party!();
+    let asset = party.issue_asset_nia(None);
+    let (mut rcv_party, utxo, replace) = party_with_replaceable_utxo();
+
+    // the only colored UTXO of the recipient gets blinded, then the payer replaces its TX
+    let receive_data = rcv_party.blind_receive();
+    replace();
+    rcv_party.sync_keychains(SyncStrategy::FastSync);
+    assert!(rcv_party.listed_utxo(&utxo).is_none());
+
+    let txid = party.send_retry(&blind_recipient_map(
+        &asset.asset_id,
+        &receive_data,
+        Assignment::Fungible(AMOUNT),
+    ));
+    rcv_party.wait_for_transfer_status_recipient(
+        None,
+        &receive_data.recipient_id,
+        TransferStatus::Failed,
+    );
+    party.wait_for_transfer_status_sender(Some(&asset.asset_id), &txid, TransferStatus::Failed);
+    assert!(
+        rcv_party
+            .list_assets(&[])
+            .nia
+            .unwrap_or_default()
+            .is_empty()
+    );
+}
