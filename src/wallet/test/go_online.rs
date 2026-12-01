@@ -945,3 +945,18 @@ fn evm_chains() {
     assert_eq!(online_data.evm_rpc_urls[&ANVIL_CHAIN_ID], EVM_RPC_URL);
     assert_eq!(online_data.evm_chains, evm_chains);
 }
+
+/// A wallet that synced a receive later replaced (RBF) by a TX paying the same colored address
+/// goes online again after being reopened.
+#[cfg(feature = "electrum")]
+#[test]
+#[serial]
+fn reopen_after_receive_replaced() {
+    let (party, _, _) = received_then_replaced(true);
+
+    let wallet_data = party.wallet.get_wallet_data();
+    let keys = party.wallet.get_keys();
+    drop(party);
+    let mut reopened = offline_party!(Wallet::new(wallet_data, keys).unwrap());
+    reopened.go_online_result(false, None).unwrap();
+}

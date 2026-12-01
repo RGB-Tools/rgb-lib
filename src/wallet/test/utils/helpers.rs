@@ -1199,3 +1199,89 @@ fn forward_to_proxy(req: &mockito::Request, body: Vec<u8>) -> Vec<u8> {
     .join()
     .unwrap()
 }
+
+/// The address of one of the wallet's colored UTXOs.
+#[cfg(feature = "electrum")]
+pub(crate) fn colored_address(party: &SinglesigParty) -> String {
+    let utxo = party
+        .wallet
+        .bdk_wallet()
+        .list_unspent()
+        .find(|u| u.keychain == KeychainKind::External)
+        .expect("a colored UTXO");
+    BdkAddress::from_script(&utxo.txout.script_pubkey, BdkNetwork::Regtest)
+        .unwrap()
+        .to_string()
+}
+
+/// The full sync of both keychains a long-running service does on its refresh loop.
+#[cfg(feature = "electrum")]
+pub(crate) fn full_sync(party: &mut SinglesigParty) {
+    party.sync(SyncOptions {
+        keychain: SyncKeychain::Colored,
+        strategy: SyncStrategy::FullSync,
+    });
+    party.sync(SyncOptions {
+        keychain: SyncKeychain::Vanilla {
+            lookback: INDEXER_SYNC_LOOKBACK as u32,
+        },
+        strategy: SyncStrategy::FullSync,
+    });
+}
+
+#[cfg(feature = "electrum")]
+pub(crate) fn bdk_has_unspent(party: &SinglesigParty, outpoint: &Outpoint) -> bool {
+    party
+        .wallet
+        .bdk_wallet()
+        .list_unspent()
+        .any(|u| u.outpoint.to_string() == outpoint.to_string())
+}
+
+/// Syncs until the wallet DB holds `outpoint`.
+#[cfg(feature = "electrum")]
+pub(crate) fn sync_until_seen(party: &mut SinglesigParty, outpoint: &Outpoint) -> DbTxo {
+    for _ in 0..60 {
+        full_sync(party);
+        if let Some(txo) = party.db_txo(outpoint) {
+            return txo;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    panic!("the wallet never saw {outpoint}");
+}
+
+/// The funder pays a colored address, the wallet syncs while the TX is unconfirmed, then the
+/// funder replaces it (RBF) and gets the replacement mined. Returns the wallet, the output the
+/// first TX paid and the replacement's txid.
+#[cfg(feature = "electrum")]
+pub(crate) fn received_then_replaced(
+    replacement_pays_us: bool,
+) -> (SinglesigParty, Outpoint, String) {
+    initialize();
+    let mut party = get_funded_party!();
+    let colored = colored_address(&party);
+    let elsewhere = miner_cli(&["getnewaddress"]);
+    let coin = miner_coin("0.001");
+
+    let first = miner_send(&coin, &[(&colored, "0.00005"), (&elsewhere, "0.00094")]);
+    let received = Outpoint {
+        txid: first.clone(),
+        vout: 0,
+    };
+    let seen = sync_until_seen(&mut party, &received);
+    assert!(seen.exists && !seen.spent);
+
+    let replacement = if replacement_pays_us {
+        miner_send(&coin, &[(&colored, "0.0000033"), (&elsewhere, "0.0008967")])
+    } else {
+        miner_send(&coin, &[(&elsewhere, "0.0009")])
+    };
+    mine(false);
+    assert!(
+        miner_cli(&["gettxout", &first, "0"]).is_empty(),
+        "the first TX is gone"
+    );
+    full_sync(&mut party);
+    (party, received, replacement)
+}

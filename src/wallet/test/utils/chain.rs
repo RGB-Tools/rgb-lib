@@ -487,3 +487,57 @@ pub(crate) fn wait_indexers_sync() {
         }
     }
 }
+
+/// `bitcoin-cli` on the `miner` wallet of the regtest node.
+#[cfg(feature = "electrum")]
+pub(crate) fn miner_cli(args: &[&str]) -> String {
+    let output = Command::new("docker")
+        .stdin(Stdio::null())
+        .arg("compose")
+        .args(bitcoin_cli())
+        .arg("-rpcwallet=miner")
+        .args(args)
+        .output()
+        .expect("failed to call bitcoin-cli");
+    assert!(output.status.success(), "{output:?}");
+    String::from_utf8(output.stdout).unwrap().trim().to_string()
+}
+
+/// A confirmed coin of the miner wallet: (txid, vout).
+#[cfg(feature = "electrum")]
+pub(crate) fn miner_coin(btc: &str) -> (String, u64) {
+    let address = miner_cli(&["getnewaddress"]);
+    let txid = miner_cli(&["sendtoaddress", &address, btc]);
+    mine(false);
+    let tx: Value = serde_json::from_str(&miner_cli(&["gettransaction", &txid])).unwrap();
+    let vout = tx["details"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["category"] == "receive" && d["address"] == address.as_str())
+        .expect("the coin output")["vout"]
+        .as_u64()
+        .unwrap();
+    (txid, vout)
+}
+
+/// Broadcasts a miner tx that spends `coin` to `outputs` (address, BTC) in order, signalling RBF.
+#[cfg(feature = "electrum")]
+pub(crate) fn miner_send(coin: &(String, u64), outputs: &[(&str, &str)]) -> String {
+    let inputs = format!(
+        r#"[{{"txid":"{}","vout":{},"sequence":4294967293}}]"#,
+        coin.0, coin.1
+    );
+    let outputs: Vec<String> = outputs
+        .iter()
+        .map(|(address, btc)| format!(r#"{{"{address}":{btc}}}"#))
+        .collect();
+    let raw = miner_cli(&[
+        "createrawtransaction",
+        &inputs,
+        &format!("[{}]", outputs.join(",")),
+    ]);
+    let signed: Value =
+        serde_json::from_str(&miner_cli(&["signrawtransactionwithwallet", &raw])).unwrap();
+    miner_cli(&["sendrawtransaction", signed["hex"].as_str().unwrap()])
+}
