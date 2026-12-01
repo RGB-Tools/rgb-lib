@@ -1,7 +1,9 @@
-#!/bin/bash -e
+#!/usr/bin/env bash
 #
 # script to run project tests and report code coverage
 # uses llvm-cov (https://github.com/taiki-e/cargo-llvm-cov)
+
+set -e
 
 # note: this is in addition to common ignore patterns llvm-cov appends on its own
 IGNORE_PATTERN='/rgb\-lib/(migration/src/main\.rs|src/database/entities|src/wallet/test|target/llvm\-cov\-target)($|/)'
