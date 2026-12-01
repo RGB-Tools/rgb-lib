@@ -216,3 +216,87 @@ fn pending_tmp_file_left_by_a_crash_is_recovered() {
     );
     assert!(!tmp.exists());
 }
+
+// Only the network broadcast is stubbed: the BDK update, failing recovery write and database
+// updates all run through the production path.
+#[cfg(feature = "_online")]
+#[test]
+#[parallel]
+fn broadcast_flush_failure_still_commits_db_updates() {
+    struct BroadcastWallet(Wallet);
+
+    impl WalletCore for BroadcastWallet {
+        fn internals(&self) -> &WalletInternals {
+            self.0.internals()
+        }
+
+        fn internals_mut(&mut self) -> &mut WalletInternals {
+            self.0.internals_mut()
+        }
+    }
+
+    impl WalletBackup for BroadcastWallet {}
+    impl WalletOffline for BroadcastWallet {}
+    impl WalletOnline for BroadcastWallet {
+        fn broadcast_tx(&self, tx: BdkTransaction) -> Result<BdkTransaction, Error> {
+            Ok(tx)
+        }
+
+        fn wallet_specific_consistency_checks(&mut self, _txn: &DbTxn) -> Result<(), Error> {
+            Ok(())
+        }
+    }
+
+    let data_dir = PrivateDataDir::new();
+    let mut wallet = BroadcastWallet(data_dir.wallet(true, None));
+    let wallet_dir = wallet.wallet_dir().clone();
+    let address = wallet.get_new_address().unwrap();
+    let input = BdkOutPoint::new(bdk_wallet::bitcoin::Txid::from_byte_array([1; 32]), 0);
+    let tx = BdkTransaction {
+        version: Version::TWO,
+        lock_time: LockTime::ZERO,
+        input: vec![TxIn {
+            previous_output: input,
+            ..Default::default()
+        }],
+        output: vec![TxOut {
+            value: BdkAmount::from_sat(1000),
+            script_pubkey: address.script_pubkey(),
+        }],
+    };
+    let txid = tx.compute_txid();
+    let output = Outpoint::from(BdkOutPoint::new(txid, 0));
+    let pending_tmp = atomic_tmp_path(&wallet_dir.join(BDK_PENDING_FILE)).unwrap();
+    fs::create_dir(&pending_tmp).unwrap();
+
+    let txn = wallet.database().begin_transaction().unwrap();
+    txn.set_txo(DbTxoActMod {
+        txid: ActiveValue::Set(input.txid.to_string()),
+        vout: ActiveValue::Set(input.vout),
+        btc_amount: ActiveValue::Set(s!("2000")),
+        spent: ActiveValue::Set(false),
+        exists: ActiveValue::Set(true),
+        pending_witness: ActiveValue::Set(false),
+        ..Default::default()
+    })
+    .unwrap();
+    // Both DB updates must run even though writing the crash-recovery file fails
+    wallet.broadcast_signed_tx(&txn, tx).unwrap();
+    assert!(txn.get_txo(&output).unwrap().unwrap().exists);
+    assert!(txn.get_txo(&Outpoint::from(input)).unwrap().unwrap().spent);
+    wallet.persist_and_commit(txn).unwrap();
+    fs::remove_dir(pending_tmp).unwrap();
+    drop(wallet);
+
+    let wallet = Wallet::load(
+        &data_dir.string(),
+        wallet_dir.file_name().unwrap().to_str().unwrap(),
+        None,
+    )
+    .unwrap();
+    assert!(wallet.bdk_wallet().tx_graph().get_tx(txid).is_some());
+    let txn = wallet.database().begin_transaction().unwrap();
+    assert!(txn.get_txo(&output).unwrap().unwrap().exists);
+    assert!(txn.get_txo(&Outpoint::from(input)).unwrap().unwrap().spent);
+    txn.commit().unwrap();
+}

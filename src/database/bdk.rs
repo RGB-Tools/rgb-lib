@@ -422,7 +422,13 @@ async fn persist_changeset(
 mod tests {
     use super::*;
 
-    use crate::wallet::core::RGB_LIB_DB_NAME;
+    use sea_orm::ConnectionTrait;
+
+    use crate::wallet::{
+        WalletCore, WalletOffline,
+        core::{BDK_PENDING_FILE, RGB_LIB_DB_NAME},
+        test::PrivateDataDir,
+    };
 
     const TPUB: &str = "tpubD6NzVbkrYhZ4WLczPJWReQycCJdd6YVWXubbVUFnJ5KgU5MDQrD998ZJLSmaB7GVcCnJSDWprxmrGkJ6SvgQC6QAffVpqSvonXmeizXcrkN";
 
@@ -433,6 +439,104 @@ mod tests {
         let connection = block_on(Database::connect(connection_string)).unwrap();
         block_on(Migrator::up(&connection, None)).unwrap();
         (RgbLibDatabase::new(connection), dir)
+    }
+
+    fn failed_persist_keeps_bdk_changes(commit_failure: bool, flush_failure: bool) {
+        let data_dir = PrivateDataDir::new();
+        let mut wallet = data_dir.wallet(true, None);
+        let wallet_dir = wallet.wallet_dir().clone();
+        let address = wallet.get_new_address().unwrap();
+        let pending_file = wallet_dir.join(BDK_PENDING_FILE);
+        let pending_tmp = crate::utils::atomic_tmp_path(&pending_file).unwrap();
+        if flush_failure {
+            // A directory at the temporary file path makes writes fail even when run as root
+            fs::create_dir(&pending_tmp).unwrap();
+        }
+
+        let txn = wallet.database().begin_transaction().unwrap();
+        let expected_error = if commit_failure {
+            // The insert succeeds, but its deferred foreign key makes COMMIT fail, after BDK
+            // persistence has succeeded and registered its cleanup callback.
+            block_on(txn.inner().execute_unprepared(
+                "CREATE TABLE fail_commit (id INTEGER PRIMARY KEY, parent INTEGER \
+                 REFERENCES fail_commit(id) DEFERRABLE INITIALLY DEFERRED)",
+            ))
+            .unwrap();
+            block_on(
+                txn.inner()
+                    .execute_unprepared("INSERT INTO fail_commit VALUES (1, 2)"),
+            )
+            .unwrap();
+            "FOREIGN KEY constraint failed"
+        } else {
+            block_on(txn.inner().execute_unprepared(
+                "CREATE TEMP TRIGGER fail_bdk_persist BEFORE INSERT ON \
+                 bdk_descriptor_last_revealed BEGIN \
+                 SELECT RAISE(ABORT, 'injected BDK persistence failure'); END",
+            ))
+            .unwrap();
+            "injected BDK persistence failure"
+        };
+        let error = wallet.persist_and_commit(txn).unwrap_err();
+        assert!(error.to_string().contains(expected_error), "{error}");
+        assert!(!wallet.internals().bdk_pending.lock().unwrap().is_empty());
+
+        if flush_failure {
+            // The recovery error must not hide the database error or clear the in-memory copy
+            assert!(!pending_file.exists());
+            fs::remove_dir(pending_tmp).unwrap();
+            let txn = wallet.database().begin_transaction().unwrap();
+            wallet.persist_and_commit(txn).unwrap();
+        } else {
+            assert!(pending_file.is_file());
+            let txn = wallet.database().begin_transaction().unwrap();
+            assert!(
+                txn.get_bdk_changeset()
+                    .unwrap()
+                    .indexer
+                    .last_revealed
+                    .is_empty()
+            );
+            txn.commit().unwrap();
+        }
+
+        // Drop the wallet so recovery cannot depend on its in-memory pending buffer
+        drop(wallet);
+        let wallet = crate::wallet::Wallet::load(
+            &data_dir.string(),
+            wallet_dir.file_name().unwrap().to_str().unwrap(),
+            None,
+        )
+        .unwrap();
+        let index = wallet
+            .bdk_wallet()
+            .spk_index()
+            .last_revealed_index(KeychainKind::External)
+            .expect("the revealed address must survive reopening");
+        assert_eq!(
+            wallet
+                .bdk_wallet()
+                .peek_address(KeychainKind::External, index)
+                .address,
+            address
+        );
+        assert!(!pending_file.exists());
+    }
+
+    #[test]
+    fn persist_failure_flushes_bdk_changes() {
+        failed_persist_keeps_bdk_changes(false, false);
+    }
+
+    #[test]
+    fn commit_failure_flushes_bdk_changes() {
+        failed_persist_keeps_bdk_changes(true, false);
+    }
+
+    #[test]
+    fn failed_recovery_flush_preserves_original_error_and_pending_changes() {
+        failed_persist_keeps_bdk_changes(false, true);
+        failed_persist_keeps_bdk_changes(true, true);
     }
 
     // Persist a fully-populated ChangeSet and read it back, exercising every table (wallet-level,

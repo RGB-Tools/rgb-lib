@@ -646,9 +646,19 @@ pub trait WalletCore {
     /// This is an operation's single persist point: BDK changes accumulate in memory while the
     /// operation runs and reach the DB once, in the same commit as the rgb-lib changes they belong
     /// to. Operations that cannot touch BDK take `&self` and commit the transaction directly.
+    /// If either persistence or commit fails, keep a best-effort recovery copy on disk without
+    /// replacing the original error.
     fn persist_and_commit(&mut self, txn: DbTxn) -> Result<(), Error> {
-        self.persist_bdk(&txn)?;
-        txn.commit()
+        let result = self.persist_bdk(&txn).and_then(|()| txn.commit());
+        if result.is_err()
+            && let Err(e) = self.flush_bdk_pending()
+        {
+            error!(
+                self.logger(),
+                "Failed to flush BDK changes after persistence failure: {e}"
+            );
+        }
+        result
     }
 
     fn database(&self) -> &RgbLibDatabase {

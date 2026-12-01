@@ -472,8 +472,15 @@ pub trait WalletOnline: WalletOffline {
         self.bdk_wallet_mut()
             .apply_unconfirmed_txs([(tx.clone(), seen_at)]);
         // the TX is on the network now and the enclosing transaction may still fail or take a
-        // while to commit: keep a copy on disk so a crash cannot lose it
-        self.flush_bdk_pending()?;
+        // while to commit: try to keep a copy on disk for crash recovery.
+        // A failed recovery write must not prevent the RGB updates from committing after the
+        // irreversible broadcast. The pending changes can still reach the DB at commit.
+        if let Err(e) = self.flush_bdk_pending() {
+            error!(
+                self.logger(),
+                "Failed to flush BDK changes after broadcast: {e}"
+            );
+        }
 
         // promote any newly-known colored UTXOs (e.g. the change output) from
         // exists=false to exists=true in the rgb_lib DB
