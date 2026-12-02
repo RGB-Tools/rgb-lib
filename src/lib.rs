@@ -245,12 +245,14 @@ pub use crate::{
 };
 
 #[cfg(feature = "_validation")]
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
+#[cfg(any(feature = "_validation", all(test, feature = "wallet")))]
+use std::cell::RefCell;
 // `cmp::Ordering` is qualified, as the crate also imports `sync::atomic::Ordering`
 #[cfg(feature = "esplora")]
 use std::cmp;
 #[cfg(all(test, unix, feature = "wallet"))]
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{PermissionsExt, symlink};
 #[cfg(any(feature = "wallet", feature = "_validation"))]
 use std::path::PathBuf;
 #[cfg(all(test, feature = "wallet"))]
@@ -551,7 +553,7 @@ use crate::no_wallet::{
 #[cfg(any(feature = "wallet", feature = "_validation"))]
 use crate::utils::atomic_write_with;
 #[cfg(feature = "wallet")]
-use crate::utils::{atomic_tmp_path, atomic_write, sync_dir};
+use crate::utils::{atomic_tmp_path, atomic_write, create_dir_synced, sync_dir};
 #[cfg(feature = "_online")]
 #[cfg(test)]
 use crate::wallet::test::{

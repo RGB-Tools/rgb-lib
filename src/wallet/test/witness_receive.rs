@@ -245,3 +245,34 @@ fn fail() {
         last_revealed
     );
 }
+
+#[cfg(feature = "_online")]
+#[test]
+#[parallel]
+fn incoming_consignment_prepares_receive_directory() {
+    let data_dir = PrivateDataDir::new();
+    let wallet = data_dir.wallet(true, None);
+    let receive_dir = wallet.get_transfer_dir("receive");
+    let path = Wallet::receive_consignment_path_in(&receive_dir);
+    let payload = b"received payload";
+    let encoded = general_purpose::STANDARD.encode(payload);
+    let sender = ed25519_from_seed(&[2; 32]);
+    let data = ProxyReceiveData {
+        proxy_url: String::new(),
+        transfer_id: String::new(),
+        sender_proxy: String::new(),
+        sender_pubkey: hex::encode(sender.verifying_key().as_bytes()),
+        consignment_hash: hex::encode(sha256_digest(payload)),
+        recipient_encryption: Encryption::Unsupported,
+        batch: false,
+    };
+    assert!(!path.parent().unwrap().exists());
+    for _ in 0..2 {
+        assert!(
+            wallet
+                .decrypt_received_consignment(&encoded, &data, &[1; 32], &receive_dir)
+                .unwrap()
+        );
+        assert_eq!(fs::read(&path).unwrap(), payload);
+    }
+}

@@ -332,7 +332,9 @@ pub(crate) fn setup_db<P: AsRef<Path>>(wallet_dir: P) -> Result<RgbLibDatabase, 
 ///
 /// This runs before [`ConsignmentExtensionMigration`] is applied, which then records it as done:
 /// each rename is atomic and synced to disk before the migration is committed, so a crash in
-/// between just has the next run rename what's left.
+/// between just has the next run rename what's left. This recovery guarantee covers crashes,
+/// not retries after a sync error without a crash: already-renamed files are not synced again,
+/// avoiding a sync of every directory in a potentially large migration tree.
 fn rename_legacy_consignment_files(wallet_dir: &Path) -> Result<(), Error> {
     // skipping the leftovers of an interrupted atomic write, which have an extension
     rename_files(&wallet_dir.join(ASSETS_DIR), |path| {
@@ -374,7 +376,7 @@ fn subdirs(dir: &Path) -> Result<Vec<PathBuf>, Error> {
 }
 
 /// Rename the regular files directly inside `dir` that `new_path` gives a new path, syncing `dir`
-/// if any is.
+/// if any was renamed.
 fn rename_files(dir: &Path, new_path: impl Fn(&Path) -> Option<PathBuf>) -> Result<(), Error> {
     if !dir.is_dir() {
         return Ok(());
@@ -542,11 +544,10 @@ pub(crate) fn setup_new_wallet(
     }
     let data_dir_path = fs::canonicalize(data_dir_path)?;
     let wallet_dir = data_dir_path.join(fingerprint);
-    if !wallet_dir.exists() {
-        fs::create_dir(&wallet_dir)?;
-        fs::create_dir(wallet_dir.join(ASSETS_DIR))?;
-        fs::create_dir(wallet_dir.join(MEDIA_DIR))?;
-    }
+    create_dir_synced(&wallet_dir)?;
+    create_dir_synced(&wallet_dir.join(ASSETS_DIR))?;
+    create_dir_synced(&wallet_dir.join(MEDIA_DIR))?;
+    create_dir_synced(&wallet_dir.join(TRANSFERS_DIR))?;
     let (logger, logger_guard) = setup_logger(&wallet_dir, None)?;
     info!(logger.clone(), "New wallet in '{:?}'", wallet_dir);
     let panic_logger = logger.clone();
