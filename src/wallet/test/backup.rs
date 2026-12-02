@@ -338,3 +338,154 @@ fn backup_info() {
     let backup_required = wallet.backup_info().unwrap();
     assert!(!backup_required);
 }
+
+/// Recovering a wallet without a client-side data backup: a new wallet with the same keys and a
+/// fresh data directory finds the bitcoins back but not the RGB state. Its colored UTXOs, the
+/// one holding an asset included, are registered with no allocations, the consistency check
+/// passes and they're handed out as free UTXOs. The TX history is found back too, but every TX
+/// made before the recovery is listed as incoming, as the types of the wallet's own TXs were
+/// only kept in the lost data. The recovered sats are usable: an asset can be issued on the
+/// recovered colored UTXO, sent, and the rest drained.
+#[cfg(feature = "electrum")]
+#[test]
+#[parallel]
+fn recover_without_backup() {
+    initialize();
+
+    // a wallet with a single colored UTXO, holding an issued asset
+    let mut party = get_funded_noutxo_party!();
+    party.create_utxos(false, Some(1), None, FEE_RATE, None);
+    mine(false);
+    let asset = party.issue_asset_nia(None);
+    let colored: Vec<Unspent> = party
+        .list_unspents_with_sync(false)
+        .into_iter()
+        .filter(|u| u.utxo.colorable)
+        .collect();
+    assert_eq!(colored.len(), 1);
+    let asset_outpoint = colored[0].utxo.outpoint.clone();
+    assert!(
+        colored[0]
+            .rgb_allocations
+            .iter()
+            .any(|a| a.asset_id == Some(asset.asset_id.clone()))
+    );
+    let btc_balance = party.get_btc_balance_with_sync();
+    let mut wallet_data = party.get_wallet_data();
+    let keys = party.get_keys();
+    drop(party);
+
+    // a new wallet with the same keys and a fresh data directory, going online with the
+    // consistency check, which scans both keychains
+    let data_dir = get_restore_dir_path(Some("recover_without_backup"));
+    let _ = std::fs::remove_dir_all(&data_dir);
+    std::fs::create_dir_all(&data_dir).unwrap();
+    wallet_data.data_dir = data_dir.to_str().unwrap().to_string();
+    let mut party = offline_party!(Wallet::new(wallet_data, keys).unwrap());
+    let online = party.go_online(false, None);
+    let mut party = party!(party.wallet, online);
+
+    // the bitcoins are recovered
+    assert_eq!(party.get_btc_balance(), btc_balance);
+
+    // the TX history is recovered, but the wallet's own TXs are no longer told apart: the TX that
+    // created the colored UTXO is listed as incoming, with the fee as the only amount leaving the
+    // wallet
+    let transactions = party.list_transactions();
+    let create_utxos_tx = transactions
+        .iter()
+        .find(|t| t.txid == asset_outpoint.txid)
+        .unwrap();
+    assert_eq!(create_utxos_tx.transaction_type, TransactionType::Incoming);
+    assert_eq!(
+        create_utxos_tx.sent - create_utxos_tx.received,
+        create_utxos_tx.fee
+    );
+    assert!(
+        transactions
+            .iter()
+            .all(|t| t.transaction_type == TransactionType::Incoming)
+    );
+
+    // the RGB state is not
+    let assets = party.list_assets(&[]);
+    assert!(assets.nia.unwrap().is_empty());
+    assert!(matches!(
+        party.get_asset_balance_result(&asset.asset_id),
+        Err(Error::AssetNotFound { .. })
+    ));
+
+    // the UTXO holding the asset is registered as an ordinary UTXO with no allocations
+    let colored: Vec<Unspent> = party
+        .list_unspents(false)
+        .into_iter()
+        .filter(|u| u.utxo.colorable)
+        .collect();
+    assert_eq!(colored.len(), 1);
+    assert_eq!(colored[0].utxo.outpoint, asset_outpoint);
+    assert!(colored[0].rgb_allocations.is_empty());
+    let txo = party.db_txo(&asset_outpoint).unwrap();
+    assert!(txo.exists);
+    assert!(!txo.spent);
+    assert!(!txo.pending_witness);
+
+    // and it is handed out as a free UTXO
+    let receive_data = party.blind_receive();
+    let transfer = party.get_test_transfer_recipient(&receive_data.recipient_id);
+    assert_eq!(
+        transfer.recipient_type,
+        Some(RecipientTypeFull::Blind {
+            unblinded_utxo: asset_outpoint.clone()
+        })
+    );
+    // fail the receive, as a UTXO with a pending blinded receive can't be spent
+    assert!(party.fail_transfers_single(receive_data.batch_transfer_idx));
+
+    // the recovered sats are usable: a new asset lands on the recovered UTXO
+    let new_asset = party.issue_asset_nia(None);
+    let unspents = party.list_unspents(false);
+    let recovered = unspents
+        .iter()
+        .find(|u| u.utxo.outpoint == asset_outpoint)
+        .unwrap();
+    assert!(
+        recovered
+            .rgb_allocations
+            .iter()
+            .any(|a| a.asset_id == Some(new_asset.asset_id.clone()))
+    );
+
+    // part of it can be sent, which spends the recovered UTXO
+    let amount: u64 = 66;
+    let mut rcv_party = get_funded_party!();
+    let receive_data = rcv_party.blind_receive();
+    let recipient_map = blind_recipient_map(
+        &new_asset.asset_id,
+        &receive_data,
+        Assignment::Fungible(amount),
+    );
+    let txid = party.send_retry(&recipient_map);
+    assert!(!txid.is_empty());
+    rcv_party.wait_for_refresh(None);
+    party.wait_for_refresh(Some(&new_asset.asset_id));
+    mine(false);
+    rcv_party.wait_for_refresh(Some(&new_asset.asset_id));
+    party.wait_for_refresh(Some(&new_asset.asset_id));
+    let txo = party.db_txo(&asset_outpoint).unwrap();
+    assert!(txo.spent);
+    assert_eq!(
+        rcv_party.get_asset_balance(&new_asset.asset_id).settled,
+        amount
+    );
+
+    // and the rest can be drained (send_btc won't spend colored UTXOs, drain_to does), burning
+    // the change of the new asset along with it
+    party.drain_to(&rcv_party.get_address());
+    mine(false);
+    party.wait_for_unspents(false, 0);
+    let btc_balance = party.get_btc_balance_with_sync();
+    assert_eq!(btc_balance.vanilla.settled, 0);
+    assert_eq!(btc_balance.vanilla.future, 0);
+    assert_eq!(btc_balance.colored.settled, 0);
+    assert_eq!(btc_balance.colored.future, 0);
+}
