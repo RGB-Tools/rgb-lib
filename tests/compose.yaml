@@ -29,6 +29,21 @@ services:
       - 50002:50001
     depends_on:
       - bitcoind
+  # a node relaying blocks only: it follows the chain of the bitcoind service but never gets the
+  # unconfirmed TXs it relays
+  bitcoind_blocksonly:
+    image: registry.gitlab.com/hashbeam/docker/bitcoind:31.2
+    profiles: ['tests']
+    command: "-fallbackfee=0.0002 -blocksonly=1"
+  electrs-blocksonly:
+    image: registry.gitlab.com/hashbeam/docker/electrs:0.11.0
+    profiles: ['tests']
+    environment:
+      BTCHOST: bitcoind_blocksonly
+    ports:
+      - 50006:50001
+    depends_on:
+      - bitcoind_blocksonly
   electrs-blockstream:
     image: olivbau/blockstream-electrs@sha256:53f7ff95fafedfc94cc6d7239edacde41ca1190955879fcfacf805394b1169c3
     profiles: ['tests']

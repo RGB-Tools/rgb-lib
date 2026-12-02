@@ -48,6 +48,7 @@ EXPOSED_PORTS=(3000 8545 18443 50001) # see compose.yaml for the exposed ports
 TIMEOUT=100
 
 BCLI="$COMPOSE exec -T -u blits bitcoind bitcoin-cli -regtest"
+BCLI_BLOCKSONLY="$COMPOSE exec -T -u blits bitcoind_blocksonly bitcoin-cli -regtest"
 BCLI_NO_FILTERS="$COMPOSE exec -T -u blits bitcoind_no_filters bitcoin-cli -regtest"
 BCLI_SIGNET="$COMPOSE exec -T -u blits bitcoind_signet_custom bitcoin-cli -signet"
 BCLI_ESPLORA="$COMPOSE exec -T esplora cli"
@@ -66,6 +67,9 @@ _prepare_bitcoin_funds() {
         # connect the 2 bitcoind services
         $BCLI addnode "esplora:18444" "add"
         $BCLI_ESPLORA addnode "bitcoind:18444" "add"
+        # connect the blocks-only node to the bitcoind service
+        $BCLI addnode "bitcoind_blocksonly:18444" "add"
+        $BCLI_BLOCKSONLY addnode "bitcoind:18444" "add"
     fi
 }
 
@@ -167,7 +171,7 @@ prepare_tests_environment() {
     TESTS=1
 
     COMPOSE="$COMPOSE --profile tests"
-    EXPOSED_PORTS+=(3001 3002 3003 18444 18445 50002 50003 50004 50005 8094 8140 8141)
+    EXPOSED_PORTS+=(3001 3002 3003 18444 18445 50002 50003 50004 50005 50006 8094 8140 8141)
 
     PROXY_MOD_PROTO="proxy-mod-proto"
     PROXY_MOD_API="proxy-mod-api"
@@ -184,6 +188,8 @@ prepare_tests_environment() {
 
     _wait_for_bitcoind bitcoind
 
+    _wait_for_bitcoind bitcoind_blocksonly
+
     _wait_for_bitcoind bitcoind_no_filters
 
     _wait_for_bitcoind bitcoind_no_txindex
@@ -195,6 +201,8 @@ prepare_tests_environment() {
     _wait_for_electrs electrs
 
     _wait_for_electrs electrs-2
+
+    _wait_for_electrs electrs-blocksonly
 
     _wait_for_electrs electrs-blockstream
 

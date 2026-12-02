@@ -277,8 +277,15 @@ pub(crate) fn mine(esplora: bool) {
 
 #[cfg(feature = "electrum")]
 pub fn get_tx_height(txid: &str) -> Option<u64> {
+    get_tx_confirmations(ELECTRUM_URL, txid)
+}
+
+/// The confirmations of the TX according to the electrum indexer at `indexer_url`, `None` if it
+/// does not know the TX.
+#[cfg(feature = "electrum")]
+pub(crate) fn get_tx_confirmations(indexer_url: &str, txid: &str) -> Option<u64> {
     let indexer_config = IndexerConfig::Electrum {
-        url: ELECTRUM_URL.to_string(),
+        url: indexer_url.to_string(),
     };
     let indexer = build_indexer(&indexer_config).expect("cannot get indexer");
     indexer.get_tx_confirmations(txid).unwrap()
@@ -407,6 +414,10 @@ pub(crate) fn wait_indexers_sync() {
             #[cfg(feature = "electrum")]
             IndexerConfig::Electrum {
                 url: ELECTRUM_2_URL.to_string(),
+            },
+            #[cfg(feature = "electrum")]
+            IndexerConfig::Electrum {
+                url: ELECTRUM_BLOCKSONLY_URL.to_string(),
             },
             #[cfg(feature = "electrum")]
             IndexerConfig::Electrum {

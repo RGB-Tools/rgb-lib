@@ -79,29 +79,74 @@ fn receive_replaced_by_tx_paying_same_address() {
     party.go_online_result(false, None).unwrap();
 }
 
-/// A sync right after the wallet broadcast a TX, before the indexer reports it, keeps the TX: only
-/// the unconfirmed TXs paying the wallet from outside are expected to be reported.
+/// A sync with an indexer not reporting an unconfirmed TX the wallet broadcast keeps the TX and
+/// its UTXOs: only the unconfirmed TXs paying the wallet from outside are expected to be reported,
+/// as a sync right after a broadcast can run before the indexer reports the TX.
 #[cfg(feature = "electrum")]
 #[test]
 #[serial]
-fn own_tx_not_indexed_yet_kept() {
+fn own_tx_not_reported_kept() {
     initialize();
-    let mut party = get_funded_party!();
-    let address = miner_cli(&["getnewaddress"]);
-    let unsigned_psbt = party
-        .wallet
-        .send_btc_begin(party.online, address, 1000, FEE_RATE, false, false)
-        .unwrap();
-    let signed_psbt = party.wallet.sign_psbt(unsigned_psbt, None).unwrap();
-    let tx = Psbt::from_str(&signed_psbt).unwrap().extract_tx().unwrap();
-    let txid = tx.compute_txid();
+    let mut party = get_funded_noutxo_party!();
+    // a TX spending from the vanilla keychain and paying the colored one
+    party.create_utxos_default();
+    let created: Vec<Outpoint> = party
+        .list_unspents(false)
+        .into_iter()
+        .filter(|u| u.utxo.colorable)
+        .map(|u| u.utxo.outpoint)
+        .collect();
+    let txid = created.first().expect("the created UTXOs").txid.clone();
 
-    // applied as the wallet does after a broadcast, but never broadcast, so no indexer reports it
-    party
-        .wallet
-        .bdk_wallet_mut()
-        .apply_unconfirmed_txs([(tx, now().unix_timestamp() as u64)]);
+    // the wallet moves to an indexer whose node, relaying blocks only, never gets the TX
+    assert_eq!(get_tx_confirmations(ELECTRUM_BLOCKSONLY_URL, &txid), None);
+    party.online = party.go_online(false, Some(ELECTRUM_BLOCKSONLY_URL));
     party.sync_keychains(SyncStrategy::FastSync);
     party.sync_keychains(SyncStrategy::FullSync);
-    assert!(party.wallet.bdk_wallet().get_tx(txid).is_some());
+    assert!(party.list_transactions().iter().any(|t| t.txid == txid));
+    for outpoint in created {
+        assert!(party.listed_utxo(&outpoint).expect("still listed").exists);
+    }
+}
+
+/// The TX of a witness receive is not reported by the indexer anymore before confirming, then is
+/// reported again: a fast sync sees it again and its UTXO exists again.
+#[cfg(feature = "electrum")]
+#[test]
+#[serial]
+fn receive_tx_reported_again() {
+    initialize();
+    let mut party = get_funded_party!();
+    let mut rcv_party = get_funded_party!();
+    let asset = party.issue_asset_nia(None);
+
+    // the recipient accepts the consignment and sees the unconfirmed TX paying the receive
+    let receive_data = rcv_party.witness_receive();
+    let txid = party.send_retry(&witness_recipient_map(
+        &asset.asset_id,
+        &receive_data,
+        Assignment::Fungible(AMOUNT),
+        1000,
+    ));
+    rcv_party.wait_for_refresh(None);
+    let synced = || {
+        rcv_party.sync_keychains(SyncStrategy::FastSync);
+        rcv_party.listed_utxo_of_tx(&txid).unwrap().exists
+    };
+    assert!(wait_for_function(synced, 30, 500));
+
+    // the wallet moves to an indexer whose node, relaying blocks only, never gets the TX. The
+    // consistency check is skipped not to do its full scan, as the wallet fast syncs on its own
+    assert_eq!(get_tx_confirmations(ELECTRUM_BLOCKSONLY_URL, &txid), None);
+    rcv_party.online = rcv_party.go_online(true, Some(ELECTRUM_BLOCKSONLY_URL));
+    rcv_party.sync_keychains(SyncStrategy::FastSync);
+    assert!(!rcv_party.listed_utxo_of_tx(&txid).unwrap().exists);
+
+    // back on the indexer reporting the TX
+    rcv_party.online = rcv_party.go_online(true, None);
+    let seen_again = || {
+        rcv_party.sync_keychains(SyncStrategy::FastSync);
+        rcv_party.listed_utxo_of_tx(&txid).unwrap().exists
+    };
+    assert!(wait_for_function(seen_again, 30, 1000));
 }

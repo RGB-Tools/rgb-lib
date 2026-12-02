@@ -52,7 +52,7 @@ In order to run the available tests, execute:
 cargo test --workspace --all-features
 ```
 
-This command will run four [bitcoind] nodes, four [electrs] nodes, one
+This command will run five [bitcoind] nodes, five [electrs] nodes, one
 [esplora] node, four [RGB proxy] instances, one [RGB multisig hub] instance, an
 [nginx] server (serving reject lists) and an EVM ([anvil]) node, in order to
 perform integration tests in regtest and custom signet environments.

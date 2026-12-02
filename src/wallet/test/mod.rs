@@ -154,6 +154,9 @@ const BITCOIND_PASSWORD: &str = "default_password";
 const ELECTRUM_URL: &str = "127.0.0.1:50001";
 #[cfg(feature = "electrum")]
 const ELECTRUM_2_URL: &str = "127.0.0.1:50002";
+// its node relays blocks only, so it never reports the unconfirmed TXs of the other indexers
+#[cfg(feature = "electrum")]
+const ELECTRUM_BLOCKSONLY_URL: &str = "127.0.0.1:50006";
 #[cfg(feature = "electrum")]
 const ELECTRUM_BLOCKSTREAM_URL: &str = "127.0.0.1:50003";
 #[cfg(feature = "electrum")]
