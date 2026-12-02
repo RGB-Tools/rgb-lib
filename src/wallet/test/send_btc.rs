@@ -516,3 +516,88 @@ fn begin_end() {
     let bak_info_after = party.db_backup_info();
     assert!(bak_info_after.last_operation_timestamp > bak_info_before.last_operation_timestamp);
 }
+
+/// A donation paying a witness receive is broadcast right away, so its witness output can be on
+/// chain before the recipient accepts the consignment and registers the output in its DB. A
+/// `send_btc` in that window (with a bitcoind indexer, whose vanilla sync applies whole blocks and
+/// so also detects the colored keychain outputs) must not spend the output, as that would burn the
+/// received assets: the donation must still be received once the recipient refreshes.
+#[cfg(feature = "bitcoind")]
+#[test]
+#[parallel]
+fn keeps_witness_donation_bitcoind() {
+    initialize();
+
+    let amount: u64 = 66;
+    let witness_sat: u64 = 1000;
+
+    // wallets: the recipient has no bitcoins, so the donated witness output is its only UTXO
+    let mut party = get_funded_party!();
+    let mut rcv_party = get_empty_party!(BITCOIND_URL.to_string());
+
+    // issue
+    let asset = party.issue_asset_nia(None);
+
+    // donate to a witness receive
+    let receive_data = rcv_party.witness_receive();
+    let recipient_map = witness_recipient_map(
+        &asset.asset_id,
+        &receive_data,
+        Assignment::Fungible(amount),
+        witness_sat,
+    );
+    let donation_txid = party
+        .wallet
+        .send(
+            party.online,
+            recipient_map,
+            true,
+            FEE_RATE,
+            MIN_CONFIRMATIONS,
+            default_send_expiration(),
+            Some(PROXY_ENDPOINT.clone()),
+        )
+        .unwrap()
+        .txid;
+    assert!(
+        party.check_test_transfer_status_sender(
+            &donation_txid,
+            TransferStatus::WaitingConfirmations
+        )
+    );
+    mine(false);
+
+    // the recipient hasn't refreshed yet: its DB knows nothing of the witness output
+    assert!(rcv_party.db_txos().iter().all(|t| t.txid != donation_txid));
+
+    // the recipient has no vanilla bitcoins, so sending them must fail without touching the
+    // colored witness output
+    let address = get_test_wallet(false, None).get_address().unwrap();
+    let result = rcv_party.send_btc_result(&address, witness_sat / 2);
+    assert!(matches!(
+        result,
+        Err(Error::InsufficientBitcoins { available: 0, .. })
+    ));
+
+    // the recipient refreshes: the donation is received and settles on the unspent witness output
+    rcv_party.wait_for_transfer_status_recipient(
+        None,
+        &receive_data.recipient_id,
+        TransferStatus::Settled,
+    );
+    let transfer = rcv_party.get_test_transfer_recipient(&receive_data.recipient_id);
+    let Some(RecipientTypeFull::Witness { .. }) = transfer.recipient_type else {
+        panic!("unexpected recipient type {:?}", transfer.recipient_type);
+    };
+    let witness_unspent = rcv_party
+        .list_unspents_with_sync(false)
+        .into_iter()
+        .find(|u| u.utxo.outpoint.txid == donation_txid)
+        .expect("the witness output should be unspent");
+    assert_eq!(witness_unspent.utxo.btc_amount, witness_sat);
+    assert!(witness_unspent.rgb_allocations.iter().any(|a| {
+        a.asset_id.as_deref() == Some(asset.asset_id.as_str())
+            && a.assignment == Assignment::Fungible(amount)
+            && a.settled
+    }));
+}
