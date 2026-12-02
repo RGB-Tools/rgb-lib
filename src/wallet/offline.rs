@@ -2649,6 +2649,11 @@ pub trait WalletOffline: WalletBackup {
             .into_iter()
             .map(BdkOutPoint::from)
             .collect();
+        // BDK can know colored UTXOs the DB doesn't yet: they may carry allocations
+        outpoints.extend(
+            self.filter_unspents(KeychainKind::External)
+                .map(|u| u.outpoint),
+        );
         outpoints.extend(self.get_reserved_vanilla_outpoints(txn)?);
         Ok(outpoints)
     }
