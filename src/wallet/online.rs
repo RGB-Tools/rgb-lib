@@ -2607,6 +2607,7 @@ pub trait WalletOnline: WalletOffline {
             &mut updated_batch_transfer,
         )?;
         self.release_handled_transfer(
+            txn,
             &transfer,
             &proxy_url,
             &transfer_id,
@@ -2733,6 +2734,7 @@ pub trait WalletOnline: WalletOffline {
                 false,
             )?;
             self.release_handled_transfer(
+                txn,
                 transfer,
                 &proxy_url,
                 &transfer_id,
@@ -2752,6 +2754,7 @@ pub trait WalletOnline: WalletOffline {
     /// slot.
     fn release_handled_transfer(
         &self,
+        txn: &DbTxn,
         transfer: &DbTransfer,
         proxy_url: &str,
         transfer_id: &str,
@@ -2765,7 +2768,7 @@ pub trait WalletOnline: WalletOffline {
             return;
         }
         let delete = transfer.invoice_idx.is_some() && updated.status == TransferStatus::Failed;
-        self.release_transfer_data(proxy_url, transfer_id, recipient_seed, delete);
+        self.release_transfer_data_on_commit(txn, proxy_url, transfer_id, recipient_seed, delete);
     }
 
     /// The payments (see `find_payments`) to `transfer` that no transfer other than `except` has
@@ -2888,7 +2891,8 @@ pub trait WalletOnline: WalletOffline {
                 };
                 for (transfer_id, state) in listed {
                     if failed.contains(&transfer_id) {
-                        self.release_transfer_data(
+                        self.release_transfer_data_on_commit(
+                            txn,
                             &te.endpoint,
                             &transfer_id,
                             &recipient_seed,
@@ -2914,7 +2918,8 @@ pub trait WalletOnline: WalletOffline {
                             self.logger(),
                             "Deleting transfer {transfer_id}, which doesn't match its sender pubkey"
                         );
-                        self.release_transfer_data(
+                        Self::release_transfer_data(
+                            self.logger(),
                             &te.endpoint,
                             &transfer_id,
                             &recipient_seed,
@@ -2999,7 +3004,8 @@ pub trait WalletOnline: WalletOffline {
                             {
                                 warn!(self.logger(), "Failed to post NACK: {e}");
                             }
-                            self.release_transfer_data(
+                            Self::release_transfer_data(
+                                self.logger(),
                                 &te.endpoint,
                                 &transfer_id,
                                 &recipient_seed,
@@ -3390,12 +3396,31 @@ pub trait WalletOnline: WalletOffline {
         self::transfer_id(invoice_id, &result.sender_pk) == transfer_id
     }
 
+    /// Run [`Self::release_transfer_data`] once `txn` commits: if the refresh is rolled back, the
+    /// wallet may still need the proxy data to retry handling the transfer.
+    fn release_transfer_data_on_commit(
+        &self,
+        txn: &DbTxn,
+        proxy_url: &str,
+        transfer_id: &str,
+        recipient_seed: &[u8],
+        delete: bool,
+    ) {
+        let proxy_url = proxy_url.to_string();
+        let transfer_id = transfer_id.to_string();
+        let recipient_seed = recipient_seed.to_vec();
+        let logger = self.logger().clone();
+        txn.on_commit(move || {
+            Self::release_transfer_data(&logger, &proxy_url, &transfer_id, &recipient_seed, delete);
+        });
+    }
+
     /// Let the recipient proxy delete the data of a transfer that has been handled
     /// (`transfer.retrieved`), also freeing its invoice quota slot if `delete` is set
     /// (`transfer.delete`). Failures are only logged, as the proxy deletes the data anyway once the
     /// invoice expires.
     fn release_transfer_data(
-        &self,
+        logger: &Logger,
         proxy_url: &str,
         transfer_id: &str,
         recipient_seed: &[u8],
@@ -3406,7 +3431,7 @@ pub trait WalletOnline: WalletOffline {
         };
         #[cfg(test)]
         if delete && mock_transfer_delete_fail() {
-            warn!(self.logger(), "Failed to release the transfer data: mocked");
+            warn!(logger, "Failed to release the transfer data: mocked");
             return;
         }
         let sk = ed25519_from_seed(&seed);
@@ -3425,11 +3450,8 @@ pub trait WalletOnline: WalletOffline {
         });
         match res {
             Ok(r) if r.error.is_none() => {}
-            Ok(r) => warn!(
-                self.logger(),
-                "Failed to release the transfer data: {:?}", r.error
-            ),
-            Err(e) => warn!(self.logger(), "Failed to release the transfer data: {e}"),
+            Ok(r) => warn!(logger, "Failed to release the transfer data: {:?}", r.error),
+            Err(e) => warn!(logger, "Failed to release the transfer data: {e}"),
         }
     }
 

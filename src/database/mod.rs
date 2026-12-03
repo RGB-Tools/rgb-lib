@@ -348,8 +348,7 @@ impl RgbLibDatabase {
 
 pub struct DbTxn {
     txn: Option<DatabaseTransaction>,
-    /// Callbacks run only if the transaction commits, to discard the crash-recovery copies of
-    /// data the commit has just made durable.
+    /// Callbacks run only if the transaction commits (see [Self::on_commit]).
     on_commit: Mutex<Vec<Box<dyn FnOnce() + Send>>>,
 }
 

@@ -244,6 +244,57 @@ fn reusable_invoice_receive_amount_policy() {
     );
 }
 
+/// A payment added to a reusable invoice is discovered again after its refresh rolls back.
+#[cfg(feature = "electrum")]
+#[test]
+#[parallel]
+fn reusable_invoice_refresh_rollback() {
+    initialize();
+
+    let mut party = get_funded_party!();
+    let mut rcv_party = get_funded_party!();
+    let asset = party.issue_asset_nia(Some(&[AMOUNT, AMOUNT * 2]));
+    let receive_data = reusable_receive(&mut rcv_party, false, Some(2), None).unwrap();
+    let recipient_map = reuse_recipient_map(&asset.asset_id, &receive_data, 66, false);
+    let _guard = stop_mining();
+
+    // Fill the receive created with the invoice, so discovery must add the next transfer.
+    let txid_1 = party.send_retry(&recipient_map);
+    rcv_party.wait_for_refresh(None);
+    party.wait_for_refresh(Some(&asset.asset_id));
+    assert!(party.check_test_transfer_status_sender(&txid_1, TransferStatus::WaitingConfirmations));
+    assert_eq!(all_transfers(&rcv_party).len(), 1);
+
+    let txid_2 = party.send_retry(&recipient_map);
+    let txn = rcv_party.wallet.database().begin_transaction().unwrap();
+    let result = rcv_party
+        .wallet
+        .refresh_impl(&txn, None, vec![], true)
+        .unwrap();
+    assert!(result.values().all(|r| r.failure.is_none()));
+    assert_eq!(txn.iter_transfers().unwrap().len(), 2);
+    assert!(txn.iter_batch_transfers().unwrap().iter().any(|batch| {
+        batch.txid.as_deref() == Some(txid_2.as_str())
+            && batch.status == TransferStatus::WaitingConfirmations
+    }));
+    drop(txn);
+    assert_eq!(all_transfers(&rcv_party).len(), 1);
+
+    // The rolled-back transfer must still be pending on the proxy and discoverable.
+    refresh_once(&mut rcv_party);
+    let transfers = incoming_transfers(
+        &rcv_party,
+        Some(&asset.asset_id),
+        TransferStatus::WaitingConfirmations,
+    );
+    assert_eq!(transfers.len(), 2);
+    assert!(
+        transfers
+            .iter()
+            .any(|t| t.txid.as_deref() == Some(txid_2.as_str()))
+    );
+}
+
 /// A copy of a transfer (the same payment posted with a different sender key) to a reusable
 /// invoice is refused, so the payment is only credited once.
 #[cfg(feature = "electrum")]
