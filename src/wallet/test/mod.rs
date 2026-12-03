@@ -274,6 +274,7 @@ thread_local! {
     pub(crate) static MOCK_HUB_ACCEPT_PENDING: RefCell<Option<()>> = const { RefCell::new(None) };
     pub(crate) static MOCK_ACCEPT_MULTIPLE_ALLOCATIONS: RefCell<bool> = const { RefCell::new(false) };
     pub(crate) static MOCK_MAX_UTXO_ASSET_ALLOCATIONS: RefCell<Option<usize>> = const { RefCell::new(None) };
+    pub(crate) static MOCK_MAX_TRANSPORT_ENDPOINTS: RefCell<Option<usize>> = const { RefCell::new(None) };
     pub(crate) static MOCK_CLOCK_SKEW_MARGIN: RefCell<Option<u32>> = const { RefCell::new(None) };
     pub(crate) static MOCK_RETENTION_GRACE: RefCell<Option<u32>> = const { RefCell::new(None) };
     pub(crate) static MOCK_MIN_RETENTION_GRACE: RefCell<Option<u32>> = const { RefCell::new(None) };
@@ -622,6 +623,12 @@ pub fn accept_multiple_allocations() -> bool {
 #[cfg(feature = "_online")]
 pub fn mock_max_utxo_asset_allocations() -> Option<usize> {
     MOCK_MAX_UTXO_ASSET_ALLOCATIONS.with_borrow(|m| *m)
+}
+
+/// Maximum number of transport endpoints to use instead of `MAX_TRANSPORT_ENDPOINTS`, if set.
+#[cfg(feature = "_online")]
+pub fn mock_max_transport_endpoints() -> Option<usize> {
+    MOCK_MAX_TRANSPORT_ENDPOINTS.with_borrow(|m| *m)
 }
 
 // simulate a multisig hub where the cosigners haven't decided on a received transfer yet, as a

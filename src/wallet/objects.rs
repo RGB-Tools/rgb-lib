@@ -1168,7 +1168,7 @@ pub struct Recipient {
     pub witness_data: Option<WitnessData>,
     /// RGB assignment
     pub assignment: Assignment,
-    /// Transport endpoints
+    /// Transport endpoints (at most 1, as each proxy enforces the invoice quota on its own)
     pub transport_endpoints: Vec<String>,
     /// Recipient's Ed25519 public key (hex-encoded), taken from the invoice `pk` field.
     ///

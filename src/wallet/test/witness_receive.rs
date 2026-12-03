@@ -89,7 +89,8 @@ fn success() {
     let result = RecipientInfo::new(receive_data.recipient_id);
     assert!(result.is_ok());
 
-    // transport endpoints: multiple endpoints
+    // transport endpoints: multiple endpoints, allowing more than the limit
+    MOCK_MAX_TRANSPORT_ENDPOINTS.replace(Some(3));
     let transport_endpoints = vec![
         format!("rpc://{}", "127.0.0.1:3000/json-rpc"),
         format!("rpc://{}", "127.0.0.1:3001/json-rpc"),
@@ -107,6 +108,7 @@ fn success() {
         None,
         None,
     );
+    MOCK_MAX_TRANSPORT_ENDPOINTS.replace(None);
     assert!(result.is_ok());
     let transfer = party.get_test_transfer_recipient(&result.unwrap().recipient_id);
     let tte_data = party.db_transfer_transport_endpoints_data(transfer.idx);
@@ -244,4 +246,18 @@ fn fail() {
             .last_revealed_index(KeychainKind::External),
         last_revealed
     );
+
+    // transport endpoints: more than 1 (checked once online)
+    #[cfg(feature = "electrum")]
+    {
+        initialize();
+        let mut party = get_funded_party!();
+        let transport_endpoints = vec![format!("rpc://{PROXY_HOST}"), PROXY_ENDPOINT_AUTH.clone()];
+        let result = party.witness_receive_result(transport_endpoints, None);
+        let msg = s!("library supports at max 1 transport endpoints");
+        assert!(matches!(
+            result,
+            Err(Error::InvalidTransportEndpoints { details: m }) if m == msg
+        ));
+    }
 }

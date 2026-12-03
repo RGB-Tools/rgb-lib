@@ -186,6 +186,9 @@ fn success() {
         .find(|u| transfer_data.change_utxos.contains(&u.utxo.outpoint));
     assert!(change_unspent.is_some());
 
+    // more transport endpoints than allowed, to check the ones that can't be used are skipped
+    MOCK_MAX_TRANSPORT_ENDPOINTS.replace(Some(3));
+
     // send, ignoring rgbhttpjsonrpc transport endpoints with non-compliant APIs or unsupported
     // protocol version
     let transport_endpoints = vec![
@@ -315,6 +318,7 @@ fn success() {
     let unspents = party.list_unspents(false);
     let unspents_color_count_after = unspents.iter().filter(|u| u.utxo.colorable).count();
     assert_eq!(unspents_color_count_after, unspents_color_count_before - 2);
+    MOCK_MAX_TRANSPORT_ENDPOINTS.replace(None);
 }
 
 #[cfg(feature = "electrum")]
@@ -4053,6 +4057,33 @@ fn fail() {
         Err(Error::InvalidTransportEndpoint { details: _ })
     ));
 
+    // transport endpoints: more than 1
+    let transport_endpoints = vec![
+        format!("rpc://{PROXY_HOST}"),
+        format!("rpc://{PROXY_HOST_AUTH}"),
+    ];
+    let recipient_map = HashMap::from([(
+        asset.asset_id.clone(),
+        vec![Recipient {
+            assignment: Assignment::Fungible(AMOUNT / 2),
+            recipient_id: receive_data.recipient_id.clone(),
+            public_key: Some(receive_data.public_key.clone()),
+            expiration_timestamp: Some(receive_data.expiration_timestamp),
+            encryption: Encryption::Optional,
+            witness_data: None,
+            transport_endpoints,
+        }],
+    )]);
+    let result = party.send_begin_result(&recipient_map);
+    let msg = s!("library supports at max 1 transport endpoints");
+    assert!(matches!(
+        result,
+        Err(Error::InvalidTransportEndpoints { details: m }) if m == msg
+    ));
+
+    // more transport endpoints than allowed, to check the limit and the endpoints validation
+    MOCK_MAX_TRANSPORT_ENDPOINTS.replace(Some(3));
+
     // transport endpoints: no valid endpoints (down, modified)
     let transport_endpoints = vec![
         "rpc://127.6.6.6:7777/json-rpc".to_string(),
@@ -4102,6 +4133,7 @@ fn fail() {
         result,
         Err(Error::InvalidTransportEndpoints { details: m }) if m == msg
     ));
+    MOCK_MAX_TRANSPORT_ENDPOINTS.replace(None);
 
     // fee min
     let recipient_map = HashMap::from([(
@@ -12324,6 +12356,9 @@ fn hostile_sender_proxy_expiration_can_be_failed() {
 fn proxy_draining() {
     initialize();
 
+    // some invoices list more than one transport endpoint
+    MOCK_MAX_TRANSPORT_ENDPOINTS.replace(Some(2));
+
     let amount: u64 = 66;
 
     let mut party = get_funded_party!();
@@ -12411,6 +12446,9 @@ fn proxy_draining() {
 #[parallel]
 fn proxy_max_media() {
     initialize();
+
+    // some invoices list more than one transport endpoint
+    MOCK_MAX_TRANSPORT_ENDPOINTS.replace(Some(2));
 
     let image_str = ["tests", "qrcode.png"].join(MAIN_SEPARATOR_STR);
 

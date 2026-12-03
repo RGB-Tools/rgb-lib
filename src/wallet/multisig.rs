@@ -1628,9 +1628,9 @@ impl MultisigWallet {
     /// refused.
     ///
     /// Each endpoint in the provided `transport_endpoints` list will be used as RGB data exchange
-    /// medium. The list needs to contain at least 1 endpoint and a maximum of 3. Strings
-    /// specifying invalid endpoints and duplicate ones will cause an error to be raised. A valid
-    /// endpoint string encodes an
+    /// medium. The list needs to contain exactly 1 endpoint, as each proxy enforces the invoice
+    /// quota on its own. Strings specifying invalid endpoints will cause an error to be raised. A
+    /// valid endpoint string encodes an
     /// [`RgbTransport`](https://docs.rs/rgb-invoicing/latest/rgbinvoice/enum.RgbTransport.html).
     /// At the moment the only supported variant is JsonRpc (e.g. `rpc://127.0.0.1` or
     /// `rpcs://example.com`). The out-of-band exchange (requested with an empty list) is not
@@ -1690,9 +1690,9 @@ impl MultisigWallet {
     /// refused.
     ///
     /// Each endpoint in the provided `transport_endpoints` list will be used as RGB data exchange
-    /// medium. The list needs to contain at least 1 endpoint and a maximum of 3. Strings
-    /// specifying invalid endpoints and duplicate ones will cause an error to be raised. A valid
-    /// endpoint string encodes an
+    /// medium. The list needs to contain exactly 1 endpoint, as each proxy enforces the invoice
+    /// quota on its own. Strings specifying invalid endpoints will cause an error to be raised. A
+    /// valid endpoint string encodes an
     /// [`RgbTransport`](https://docs.rs/rgb-invoicing/latest/rgbinvoice/enum.RgbTransport.html).
     /// At the moment the only supported variant is JsonRpc (e.g. `rpc://127.0.0.1` or
     /// `rpcs://example.com`). The out-of-band exchange (requested with an empty list) is not

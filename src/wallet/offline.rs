@@ -18,7 +18,11 @@ pub(crate) const UDA_FIXED_INDEX: u32 = 0;
 
 pub(crate) const MAX_ATTACHMENTS: usize = 20;
 
-pub(crate) const MAX_TRANSPORT_ENDPOINTS: usize = 3;
+/// Maximum number of transport endpoints of an invoice or recipient: each proxy enforces the quota
+/// of an invoice on its own, so with more than one the invoice could receive more transfers than
+/// its quota, and the recipient would miss the extra donations, broadcast without waiting for an
+/// ACK
+pub(crate) const MAX_TRANSPORT_ENDPOINTS: usize = 1;
 
 pub(crate) const TRANSFER_DATA_FILE: &str = "transfer_data.txt";
 
@@ -46,6 +50,15 @@ pub(crate) fn max_utxo_asset_allocations() -> usize {
         return max_allocations;
     }
     MAX_UTXO_ASSET_ALLOCATIONS
+}
+
+/// Maximum number of transport endpoints (see [`MAX_TRANSPORT_ENDPOINTS`]).
+pub(crate) fn max_transport_endpoints() -> usize {
+    #[cfg(all(test, feature = "_online"))]
+    if let Some(max_transport_endpoints) = mock_max_transport_endpoints() {
+        return max_transport_endpoints;
+    }
+    MAX_TRANSPORT_ENDPOINTS
 }
 
 /// The ID of the contract a contract `link` (e.g. [`LinkableSchemaWrapper::link_from`]) points
@@ -174,10 +187,11 @@ pub trait WalletOffline: WalletBackup {
                 details: s!("transport endpoints cannot be empty strings"),
             });
         }
-        if transport_endpoints.len() > MAX_TRANSPORT_ENDPOINTS {
+        let max_transport_endpoints = max_transport_endpoints();
+        if transport_endpoints.len() > max_transport_endpoints {
             return Err(Error::InvalidTransportEndpoints {
                 details: format!(
-                    "library supports at max {MAX_TRANSPORT_ENDPOINTS} transport endpoints"
+                    "library supports at max {max_transport_endpoints} transport endpoints"
                 ),
             });
         }

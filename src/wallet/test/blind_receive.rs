@@ -398,7 +398,8 @@ fn success() {
     let result = RecipientInfo::new(receive_data.recipient_id);
     assert!(result.is_ok());
 
-    // transport endpoints: multiple endpoints
+    // transport endpoints: multiple endpoints, allowing more than the limit
+    MOCK_MAX_TRANSPORT_ENDPOINTS.replace(Some(3));
     let transport_endpoints = vec![
         format!("rpc://{}", "127.0.0.1:3000/json-rpc"),
         format!("rpc://{}", "127.0.0.1:3001/json-rpc"),
@@ -415,6 +416,7 @@ fn success() {
         None,
         None,
     );
+    MOCK_MAX_TRANSPORT_ENDPOINTS.replace(None);
     assert!(result.is_ok());
     let transfer = party.get_test_transfer_recipient(&result.unwrap().recipient_id);
     let tte_data = party.db_transfer_transport_endpoints_data(transfer.idx);
@@ -719,6 +721,18 @@ fn fail() {
             if m == "transport endpoints cannot be empty strings"
     ));
 
+    // transport endpoints: more than 1
+    let transport_endpoints = vec![format!("rpc://{PROXY_HOST}"), PROXY_ENDPOINT_AUTH.clone()];
+    let result = blind_receive_withte(&mut party.wallet, party.online, transport_endpoints);
+    let msg = s!("library supports at max 1 transport endpoints");
+    assert!(matches!(
+        result,
+        Err(Error::InvalidTransportEndpoints { details: m }) if m == msg
+    ));
+
+    // more transport endpoints than allowed, to check the limit and the duplicates check
+    MOCK_MAX_TRANSPORT_ENDPOINTS.replace(Some(3));
+
     // transport endpoints: too many endpoints
     let transport_endpoints = vec![
         "rpc://127.0.0.1:3000/json-rpc".to_string(),
@@ -727,7 +741,7 @@ fn fail() {
         "rpc://127.0.0.1:3003/json-rpc".to_string(),
     ];
     let result = blind_receive_withte(&mut party.wallet, party.online, transport_endpoints);
-    let msg = format!("library supports at max {MAX_TRANSPORT_ENDPOINTS} transport endpoints");
+    let msg = s!("library supports at max 3 transport endpoints");
     assert!(matches!(
         result,
         Err(Error::InvalidTransportEndpoints { details: m }) if m == msg
@@ -745,6 +759,7 @@ fn fail() {
         result,
         Err(Error::InvalidTransportEndpoints { details: m }) if m == msg
     ));
+    MOCK_MAX_TRANSPORT_ENDPOINTS.replace(None);
 
     // invoice: unsupported layer 1
     println!("setting MOCK_CHAIN_NET");
@@ -1306,6 +1321,7 @@ fn proxy_draining() {
     assert_matches!(result, Err(Error::ProxyDraining));
 
     // a draining proxy is skipped, the invoice is reserved on the other ones
+    MOCK_MAX_TRANSPORT_ENDPOINTS.replace(Some(2));
     let receive_data = rcv_party
         .blind_receive_with_endpoints(None, vec![draining_endpoint, PROXY_ENDPOINT.clone()]);
     assert!(rcv_party.check_test_transfer_status_recipient(

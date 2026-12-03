@@ -780,8 +780,9 @@ impl Wallet {
     /// ID is reserved on their proxies, and can be `None` for the out-of-band exchange.
     ///
     /// Each endpoint in the provided `transport_endpoints` list will be used as RGB data exchange
-    /// medium. The list can contain a maximum of 3 endpoints; strings specifying invalid endpoints
-    /// and duplicate ones will cause an error to be raised. A valid endpoint string encodes an
+    /// medium. The list can contain at most 1 endpoint, as each proxy enforces the invoice `quota`
+    /// on its own; strings specifying invalid endpoints will cause an error to be raised. A valid
+    /// endpoint string encodes an
     /// [`RgbTransport`](https://docs.rs/rgb-invoicing/latest/rgbinvoice/enum.RgbTransport.html).
     /// At the moment the only supported variant is JsonRpc (e.g. `rpc://127.0.0.1` or
     /// `rpcs://example.com`).
@@ -878,8 +879,9 @@ impl Wallet {
     /// ID is reserved on their proxies, and can be `None` for the out-of-band exchange.
     ///
     /// Each endpoint in the provided `transport_endpoints` list will be used as RGB data exchange
-    /// medium. The list can contain a maximum of 3 endpoints; strings specifying invalid endpoints
-    /// and duplicate ones will cause an error to be raised. A valid endpoint string encodes an
+    /// medium. The list can contain at most 1 endpoint, as each proxy enforces the invoice `quota`
+    /// on its own; strings specifying invalid endpoints will cause an error to be raised. A valid
+    /// endpoint string encodes an
     /// [`RgbTransport`](https://docs.rs/rgb-invoicing/latest/rgbinvoice/enum.RgbTransport.html).
     /// At the moment the only supported variant is JsonRpc (e.g. `rpc://127.0.0.1` or
     /// `rpcs://example.com`).
