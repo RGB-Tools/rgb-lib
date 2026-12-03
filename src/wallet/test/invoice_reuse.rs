@@ -5,6 +5,7 @@ fn reuse_recipient_map(
     receive_data: &ReceiveData,
     amount: u64,
     witness: bool,
+    transport_endpoints: Vec<String>,
 ) -> HashMap<String, Vec<Recipient>> {
     HashMap::from([(
         asset_id.to_string(),
@@ -18,7 +19,7 @@ fn reuse_recipient_map(
                 amount_sat: 1000,
                 blinding: None,
             }),
-            transport_endpoints: TRANSPORT_ENDPOINTS.clone(),
+            transport_endpoints,
         }],
     )])
 }
@@ -28,6 +29,7 @@ fn reusable_receive(
     witness: bool,
     quota: Option<u32>,
     encryption: Option<Encryption>,
+    transport_endpoints: Vec<String>,
 ) -> Result<ReceiveData, Error> {
     if witness {
         party.wallet.witness_receive(
@@ -36,7 +38,7 @@ fn reusable_receive(
             Assignment::Any,
             ReceiveAmountPolicy::Whatever,
             default_rcv_expiration(),
-            TRANSPORT_ENDPOINTS.clone(),
+            transport_endpoints,
             MIN_CONFIRMATIONS,
             encryption,
             quota,
@@ -49,7 +51,7 @@ fn reusable_receive(
             Assignment::Any,
             ReceiveAmountPolicy::Whatever,
             default_rcv_expiration(),
-            TRANSPORT_ENDPOINTS.clone(),
+            transport_endpoints,
             MIN_CONFIRMATIONS,
             encryption,
             quota,
@@ -89,7 +91,14 @@ fn send_twice_to_reusable_invoice(witness: bool) {
     // an allocation per transfer, as the change of a pending transfer is not spendable yet
     let asset = party.issue_asset_nia(Some(&[AMOUNT, AMOUNT * 2, AMOUNT * 3]));
 
-    let receive_data = reusable_receive(&mut rcv_party, witness, Some(2), None).unwrap();
+    let receive_data = reusable_receive(
+        &mut rcv_party,
+        witness,
+        Some(2),
+        None,
+        TRANSPORT_ENDPOINTS.clone(),
+    )
+    .unwrap();
     if !witness {
         // the blinded UTXO keeps room for both transfers the invoice can receive
         let transfer = rcv_party.get_test_transfer_recipient(&receive_data.recipient_id);
@@ -106,7 +115,13 @@ fn send_twice_to_reusable_invoice(witness: bool) {
 
     // each operation uses a fresh sender key, so the same invoice can be paid more than once; the
     // 1st TX is broadcast before sending again, so the 2nd one doesn't spend the same inputs
-    let recipient_map = reuse_recipient_map(&asset.asset_id, &receive_data, amount, witness);
+    let recipient_map = reuse_recipient_map(
+        &asset.asset_id,
+        &receive_data,
+        amount,
+        witness,
+        TRANSPORT_ENDPOINTS.clone(),
+    );
     // no blocks are mined (e.g. by other tests) until both transfers are waiting confirmations
     let guard = stop_mining();
     let txid_1 = party.send_retry(&recipient_map);
@@ -201,14 +216,26 @@ fn reusable_invoice_receive_amount_policy() {
     let guard = stop_mining();
 
     // the 1st transfer pays the requested amount and is accepted
-    let recipient_map = reuse_recipient_map(&asset.asset_id, &receive_data, amount, false);
+    let recipient_map = reuse_recipient_map(
+        &asset.asset_id,
+        &receive_data,
+        amount,
+        false,
+        TRANSPORT_ENDPOINTS.clone(),
+    );
     let txid_1 = party.send_retry(&recipient_map);
     rcv_party.wait_for_refresh(None);
     party.wait_for_refresh(Some(&asset.asset_id));
     assert!(party.check_test_transfer_status_sender(&txid_1, TransferStatus::WaitingConfirmations));
 
     // the 2nd transfer pays another amount and is refused
-    let recipient_map = reuse_recipient_map(&asset.asset_id, &receive_data, amount + 1, false);
+    let recipient_map = reuse_recipient_map(
+        &asset.asset_id,
+        &receive_data,
+        amount + 1,
+        false,
+        TRANSPORT_ENDPOINTS.clone(),
+    );
     let txid_2 = party.send_retry(&recipient_map);
     rcv_party.wait_for_refresh(None);
     party.wait_for_refresh(Some(&asset.asset_id));
@@ -222,7 +249,13 @@ fn reusable_invoice_receive_amount_policy() {
 
     // the 3rd transfer pays the requested amount again and is accepted, so the 2nd was refused
     // for its amount
-    let recipient_map = reuse_recipient_map(&asset.asset_id, &receive_data, amount, false);
+    let recipient_map = reuse_recipient_map(
+        &asset.asset_id,
+        &receive_data,
+        amount,
+        false,
+        TRANSPORT_ENDPOINTS.clone(),
+    );
     let txid_3 = party.send_retry(&recipient_map);
     rcv_party.wait_for_refresh(None);
     party.wait_for_refresh(Some(&asset.asset_id));
@@ -261,9 +294,21 @@ fn reusable_invoice_payment_copy_refused() {
     let asset = party.issue_asset_nia(Some(&[AMOUNT, AMOUNT * 2]));
 
     // the recipient accepts cleartext consignments, so the copy can be posted as-is
-    let receive_data =
-        reusable_receive(&mut rcv_party, false, Some(2), Some(Encryption::Optional)).unwrap();
-    let recipient_map = reuse_recipient_map(&asset.asset_id, &receive_data, amount, false);
+    let receive_data = reusable_receive(
+        &mut rcv_party,
+        false,
+        Some(2),
+        Some(Encryption::Optional),
+        TRANSPORT_ENDPOINTS.clone(),
+    )
+    .unwrap();
+    let recipient_map = reuse_recipient_map(
+        &asset.asset_id,
+        &receive_data,
+        amount,
+        false,
+        TRANSPORT_ENDPOINTS.clone(),
+    );
     // no blocks are mined (e.g. by other tests) until the copy has been refused
     let guard = stop_mining();
     let txid = party.send_retry(&recipient_map);
@@ -364,9 +409,21 @@ fn reusable_invoice_spam_refused() {
     let asset = party.issue_asset_nia(None);
 
     // the recipient requires encryption, so a cleartext consignment can't be decrypted
-    let receive_data =
-        reusable_receive(&mut rcv_party, false, Some(2), Some(Encryption::Required)).unwrap();
-    let recipient_map = reuse_recipient_map(&asset.asset_id, &receive_data, 66, false);
+    let receive_data = reusable_receive(
+        &mut rcv_party,
+        false,
+        Some(2),
+        Some(Encryption::Required),
+        TRANSPORT_ENDPOINTS.clone(),
+    )
+    .unwrap();
+    let recipient_map = reuse_recipient_map(
+        &asset.asset_id,
+        &receive_data,
+        66,
+        false,
+        TRANSPORT_ENDPOINTS.clone(),
+    );
     post_garbage_transfer(&receive_data);
     post_garbage_transfer(&receive_data);
     assert_matches!(
@@ -414,9 +471,21 @@ fn reusable_invoice_failed_transfer_delete_retried() {
     let asset = party.issue_asset_nia(Some(&[AMOUNT, AMOUNT * 2]));
 
     // the recipient accepts cleartext consignments, so a copy can be posted as-is
-    let receive_data =
-        reusable_receive(&mut rcv_party, false, Some(2), Some(Encryption::Optional)).unwrap();
-    let recipient_map = reuse_recipient_map(&asset.asset_id, &receive_data, amount, false);
+    let receive_data = reusable_receive(
+        &mut rcv_party,
+        false,
+        Some(2),
+        Some(Encryption::Optional),
+        TRANSPORT_ENDPOINTS.clone(),
+    )
+    .unwrap();
+    let recipient_map = reuse_recipient_map(
+        &asset.asset_id,
+        &receive_data,
+        amount,
+        false,
+        TRANSPORT_ENDPOINTS.clone(),
+    );
     let _guard = stop_mining();
     let txid = party.send_retry(&recipient_map);
 
@@ -479,8 +548,21 @@ fn reusable_invoice_download_fail() {
 
     let asset = party.issue_asset_nia(None);
 
-    let receive_data = reusable_receive(&mut rcv_party, false, Some(2), None).unwrap();
-    let recipient_map = reuse_recipient_map(&asset.asset_id, &receive_data, 66, false);
+    let receive_data = reusable_receive(
+        &mut rcv_party,
+        false,
+        Some(2),
+        None,
+        TRANSPORT_ENDPOINTS.clone(),
+    )
+    .unwrap();
+    let recipient_map = reuse_recipient_map(
+        &asset.asset_id,
+        &receive_data,
+        66,
+        false,
+        TRANSPORT_ENDPOINTS.clone(),
+    );
     party.send_retry(&recipient_map);
 
     MOCK_GET_CONSIGNMENT_FAILURES.replace(1);
@@ -510,8 +592,21 @@ fn reusable_witness_invoice_watched_after_settle() {
 
     let asset = party.issue_asset_nia(Some(&[AMOUNT, AMOUNT * 2]));
 
-    let receive_data = reusable_receive(&mut rcv_party, true, Some(2), None).unwrap();
-    let recipient_map = reuse_recipient_map(&asset.asset_id, &receive_data, amount, true);
+    let receive_data = reusable_receive(
+        &mut rcv_party,
+        true,
+        Some(2),
+        None,
+        TRANSPORT_ENDPOINTS.clone(),
+    )
+    .unwrap();
+    let recipient_map = reuse_recipient_map(
+        &asset.asset_id,
+        &receive_data,
+        amount,
+        true,
+        TRANSPORT_ENDPOINTS.clone(),
+    );
     let txid = party.send_retry(&recipient_map);
     rcv_party.wait_for_refresh(None);
     party.wait_for_refresh(Some(&asset.asset_id));
@@ -586,7 +681,14 @@ fn reusable_invoice_transfers_not_deleted_while_live() {
     let asset = party.issue_asset_nia(None);
 
     // the receive created with the invoice is failed (cancelling it), as is an unrelated receive
-    let receive_data = reusable_receive(&mut rcv_party, false, Some(2), None).unwrap();
+    let receive_data = reusable_receive(
+        &mut rcv_party,
+        false,
+        Some(2),
+        None,
+        TRANSPORT_ENDPOINTS.clone(),
+    )
+    .unwrap();
     let invoice_bt_idx = invoice_batch_transfer_idx(&rcv_party, &receive_data);
     assert!(rcv_party.fail_transfers_single(invoice_bt_idx));
     let other_receive_data = rcv_party.blind_receive();
@@ -618,7 +720,13 @@ fn reusable_invoice_transfers_not_deleted_while_live() {
     assert_eq!(unspent.pending_blinded, 2);
 
     // a payment to the invoice is still discovered
-    let recipient_map = reuse_recipient_map(&asset.asset_id, &receive_data, amount, false);
+    let recipient_map = reuse_recipient_map(
+        &asset.asset_id,
+        &receive_data,
+        amount,
+        false,
+        TRANSPORT_ENDPOINTS.clone(),
+    );
     party.send_retry(&recipient_map);
     refresh_once(&mut rcv_party);
     assert_eq!(
@@ -691,9 +799,22 @@ fn send_assets_to_reusable_invoice(witness: bool) {
     let asset_1 = party.issue_asset_nia(None);
     let asset_2 = party.issue_asset_nia(None);
 
-    let receive_data = reusable_receive(&mut rcv_party, witness, Some(2), None).unwrap();
+    let receive_data = reusable_receive(
+        &mut rcv_party,
+        witness,
+        Some(2),
+        None,
+        TRANSPORT_ENDPOINTS.clone(),
+    )
+    .unwrap();
     for asset in [&asset_1, &asset_2] {
-        let recipient_map = reuse_recipient_map(&asset.asset_id, &receive_data, amount, witness);
+        let recipient_map = reuse_recipient_map(
+            &asset.asset_id,
+            &receive_data,
+            amount,
+            witness,
+            TRANSPORT_ENDPOINTS.clone(),
+        );
         let txid = party.send_retry(&recipient_map);
         rcv_party.wait_for_refresh(None);
         party.wait_for_refresh(Some(&asset.asset_id));
@@ -737,7 +858,13 @@ fn reuse_fail() {
 
     // invalid quota
     for witness in [false, true] {
-        let result = reusable_receive(&mut rcv_party, witness, Some(0), None);
+        let result = reusable_receive(
+            &mut rcv_party,
+            witness,
+            Some(0),
+            None,
+            TRANSPORT_ENDPOINTS.clone(),
+        );
         assert_matches!(result, Err(Error::InvalidQuota { details: m }) if m == "must be at least 1");
     }
 
@@ -747,12 +874,19 @@ fn reuse_fail() {
         false,
         Some(MAX_ALLOCATIONS_PER_UTXO + 1),
         None,
+        TRANSPORT_ENDPOINTS.clone(),
     );
     assert_matches!(result, Err(Error::InvalidQuota { .. }));
 
     // nor more allocations than it can hold and still be spent
     MOCK_MAX_UTXO_ASSET_ALLOCATIONS.replace(Some(2));
-    let result = reusable_receive(&mut rcv_party, false, Some(3), None);
+    let result = reusable_receive(
+        &mut rcv_party,
+        false,
+        Some(3),
+        None,
+        TRANSPORT_ENDPOINTS.clone(),
+    );
     MOCK_MAX_UTXO_ASSET_ALLOCATIONS.replace(None);
     assert_matches!(result, Err(Error::InvalidQuota { details: m }) if m == "a blind invoice can receive at most 2 transfers");
 
@@ -799,8 +933,21 @@ fn reusable_blind_invoice_repeat_payer() {
     // a single allocation, so the 2nd transfer spends the change of the 1st
     let asset = party.issue_asset_nia(None);
 
-    let receive_data = reusable_receive(&mut rcv_party, false, Some(2), None).unwrap();
-    let recipient_map = reuse_recipient_map(&asset.asset_id, &receive_data, amount, false);
+    let receive_data = reusable_receive(
+        &mut rcv_party,
+        false,
+        Some(2),
+        None,
+        TRANSPORT_ENDPOINTS.clone(),
+    )
+    .unwrap();
+    let recipient_map = reuse_recipient_map(
+        &asset.asset_id,
+        &receive_data,
+        amount,
+        false,
+        TRANSPORT_ENDPOINTS.clone(),
+    );
     for _ in 0..2 {
         let txid = party.send_retry(&recipient_map);
         rcv_party.wait_for_refresh(None);
@@ -835,8 +982,21 @@ fn reusable_blind_invoice_utxo_replaced() {
     let (mut rcv_party, utxo, replace) = party_with_replaceable_utxo();
 
     // the only colored UTXO of the recipient gets blinded and receives a 1st payment
-    let receive_data = reusable_receive(&mut rcv_party, false, Some(2), None).unwrap();
-    let recipient_map = reuse_recipient_map(&asset.asset_id, &receive_data, amount, false);
+    let receive_data = reusable_receive(
+        &mut rcv_party,
+        false,
+        Some(2),
+        None,
+        TRANSPORT_ENDPOINTS.clone(),
+    )
+    .unwrap();
+    let recipient_map = reuse_recipient_map(
+        &asset.asset_id,
+        &receive_data,
+        amount,
+        false,
+        TRANSPORT_ENDPOINTS.clone(),
+    );
     let txid_1 = party.send_retry(&recipient_map);
     rcv_party.wait_for_refresh(None);
     party.wait_for_refresh(Some(&asset.asset_id));
@@ -851,4 +1011,131 @@ fn reusable_blind_invoice_utxo_replaced() {
     let txid_2 = party.send_retry(&recipient_map);
     rcv_party.wait_for_refresh(None);
     party.wait_for_transfer_status_sender(Some(&asset.asset_id), &txid_2, TransferStatus::Failed);
+}
+
+/// An invoice reserved on two proxies, paid with donations once more than its quota (1 for a
+/// single-use invoice). Each proxy counts the quota on its own, so once the 1st proxy is full the
+/// extra donation is posted to the 2nd one, which still has room. Every donation that is broadcast
+/// is received: the extra one is accepted by the recipient.
+fn donations_past_quota_on_two_proxies(witness: bool, quota: u32) {
+    initialize();
+
+    let amount: u64 = 66;
+    let endpoints = vec![PROXY_ENDPOINT.clone(), PROXY_ENDPOINT_2.clone()];
+
+    let mut party = get_funded_party!();
+    let mut rcv_party = get_funded_party!();
+
+    // spare UTXOs, and an allocation per transfer, as the change of a pending transfer is not
+    // spendable yet
+    party.create_utxos(false, Some(10), None, FEE_RATE, None);
+    let allocations = vec![AMOUNT; quota as usize + 1];
+    let asset = party.issue_asset_nia(Some(&allocations));
+    let issued = allocations.iter().sum::<u64>();
+
+    let receive_data = reusable_receive(
+        &mut rcv_party,
+        witness,
+        Some(quota),
+        None,
+        endpoints.clone(),
+    )
+    .unwrap();
+    let recipient_map =
+        reuse_recipient_map(&asset.asset_id, &receive_data, amount, witness, endpoints);
+    // donations, broadcast without waiting for the recipient's ACK
+    let donate = |party: &mut SinglesigParty| {
+        party.wallet.send(
+            party.online,
+            recipient_map.clone(),
+            true,
+            FEE_RATE,
+            MIN_CONFIRMATIONS,
+            default_send_expiration(),
+            Some(PROXY_ENDPOINT.clone()),
+        )
+    };
+
+    // the first ones fill the quota on the 1st proxy, while the 2nd one still has room
+    for _ in 0..quota {
+        donate(&mut party).unwrap();
+    }
+    let id = invoice_id(&receive_data.recipient_id, &receive_data.public_key);
+    let status = |url: &str| {
+        ProxyClient::new(url)
+            .unwrap()
+            .check_invoices(from_ref(&id))
+            .unwrap()
+            .result
+            .unwrap()[&id]
+            .status
+    };
+    assert_eq!(status(PROXY_URL), InvoiceStatus::Full);
+    assert_eq!(status(PROXY_URL_2), InvoiceStatus::Available);
+
+    // posted to the 2nd proxy and broadcast
+    let res = donate(&mut party).unwrap();
+    let (transfer, _, _) = party.get_test_transfer_sender(&res.txid);
+    let tte_data = party.db_transfer_transport_endpoints_data(transfer.idx);
+    let used: Vec<_> = tte_data
+        .iter()
+        .filter(|(tte, _)| tte.used)
+        .map(|(_, te)| te.endpoint.as_str())
+        .collect();
+    assert_eq!(used, [PROXY_URL_2]);
+    let sent = amount * u64::from(quota + 1);
+
+    // everything settles, refreshing the recipient a few more times in case a transfer is picked
+    // up later than the others
+    mine(false);
+    rcv_party.wait_for_refresh(None);
+    party.wait_for_refresh(Some(&asset.asset_id));
+    mine(false);
+    rcv_party.wait_for_refresh(None);
+    party.wait_for_refresh(Some(&asset.asset_id));
+    for _ in 0..3 {
+        let settled =
+            incoming_transfers(&rcv_party, Some(&asset.asset_id), TransferStatus::Settled);
+        if settled.len() > quota as usize {
+            break;
+        }
+        mine(false);
+        refresh_once(&mut rcv_party);
+    }
+    assert_eq!(
+        party.get_asset_balance(&asset.asset_id).settled,
+        issued - sent
+    );
+    // whatever left the payer reached the recipient
+    let balance = rcv_party.get_asset_balance(&asset.asset_id);
+    assert_eq!(balance.settled, sent, "broadcast donations were lost");
+    assert_eq!(balance.spendable, sent);
+}
+
+#[cfg(feature = "electrum")]
+#[test]
+#[parallel]
+fn single_use_blind_invoice_donations_past_quota_on_two_proxies() {
+    donations_past_quota_on_two_proxies(false, 1);
+}
+
+#[cfg(feature = "electrum")]
+#[test]
+#[parallel]
+fn single_use_witness_invoice_donations_past_quota_on_two_proxies() {
+    donations_past_quota_on_two_proxies(true, 1);
+}
+
+#[cfg(feature = "electrum")]
+#[test]
+#[parallel]
+fn reusable_blind_invoice_donations_past_quota_on_two_proxies() {
+    donations_past_quota_on_two_proxies(false, 2);
+}
+
+#[cfg(feature = "electrum")]
+#[test]
+#[parallel]
+fn reusable_witness_invoice_donations_past_quota_on_two_proxies() {
+    donations_past_quota_on_two_proxies(true, 2);
 }

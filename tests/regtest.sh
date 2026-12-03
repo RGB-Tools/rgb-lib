@@ -171,7 +171,7 @@ prepare_tests_environment() {
     TESTS=1
 
     COMPOSE="$COMPOSE --profile tests"
-    EXPOSED_PORTS+=(3001 3002 3003 18444 18445 50002 50003 50004 50005 50006 8094 8140 8141)
+    EXPOSED_PORTS+=(3001 3002 3003 3004 18444 18445 50002 50003 50004 50005 50006 8094 8140 8141)
 
     PROXY_MOD_PROTO="proxy-mod-proto"
     PROXY_MOD_API="proxy-mod-api"
@@ -217,6 +217,8 @@ prepare_tests_environment() {
     _wait_for_proxy $PROXY_MOD_API
 
     _wait_for_proxy proxy-auth
+
+    _wait_for_proxy proxy-2
 
     _wait_for_anvil
 }

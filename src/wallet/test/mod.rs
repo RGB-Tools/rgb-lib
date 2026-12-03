@@ -3,6 +3,8 @@ use std::ffi::OsString;
 #[cfg(all(feature = "electrum", feature = "rgb_fs_store_migration"))]
 use std::fs::File;
 #[cfg(feature = "electrum")]
+use std::slice::from_ref;
+#[cfg(feature = "electrum")]
 use std::sync::atomic::{AtomicU64, AtomicUsize};
 #[cfg(feature = "_online")]
 use std::{
@@ -41,7 +43,7 @@ use time::OffsetDateTime;
 use super::*;
 
 #[cfg(feature = "electrum")]
-use crate::encryption::ENC_VERSION;
+use crate::encryption::{ENC_VERSION, invoice_id};
 #[cfg(feature = "electrum")]
 use crate::keys::Keys;
 #[cfg(all(feature = "electrum", feature = "rgb_fs_store_migration"))]
@@ -128,6 +130,13 @@ const PROXY_URL: &str = "http://127.0.0.1:3000/json-rpc";
 const PROXY_URL_MOD_API: &str = "http://127.0.0.1:3002/json-rpc";
 #[cfg(feature = "electrum")]
 const PROXY_URL_MOD_PROTO: &str = "http://127.0.0.1:3001/json-rpc";
+/// A second proxy, with the same configuration as the default one
+#[cfg(feature = "electrum")]
+const PROXY_HOST_2: &str = "127.0.0.1:3004/json-rpc";
+#[cfg(feature = "electrum")]
+const PROXY_URL_2: &str = "http://127.0.0.1:3004/json-rpc";
+#[cfg(feature = "electrum")]
+static PROXY_ENDPOINT_2: Lazy<String> = Lazy::new(|| format!("rpc://{PROXY_HOST_2}"));
 #[cfg(feature = "electrum")]
 const PROXY_HOST_AUTH: &str = "127.0.0.1:3003/json-rpc";
 #[cfg(feature = "electrum")]
