@@ -22,13 +22,36 @@ pub(crate) fn sync_dir<P: AsRef<Path>>(_dir: P) -> Result<(), io::Error> {
     Ok(())
 }
 
+/// Create one directory and sync its entry in an existing, durable parent.
+///
+/// Existing entries are synced again so retries cannot skip a failed sync. Directories are
+/// left in place on failure, as another caller may already be using them.
+#[cfg(feature = "wallet")]
+pub(crate) fn create_dir_synced(dir: &Path) -> Result<(), io::Error> {
+    let parent = dir.parent().ok_or_else(|| {
+        io::Error::new(io::ErrorKind::InvalidInput, "directory must have a parent")
+    })?;
+    let parent = if parent.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        parent
+    };
+    match fs::create_dir(dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists && dir.is_dir() => {}
+        Err(e) => return Err(e),
+    }
+    sync_dir(parent)
+}
+
 /// Atomically materialize a file at `path`.
 ///
 /// The `write` closure writes to a temporary file in the same directory, which
 /// is then fsynced and renamed into place. Since `rename` is atomic on a
 /// single filesystem, a reader (or a crash) never observes a partially-written
-/// file. The fsync (plus a best-effort directory fsync) makes the result
-/// durable across a power loss.
+/// file. File and directory syncs make the result durable across a power loss on platforms
+/// supporting directory syncs. The caller must have already created and made the parent
+/// directory durable.
 /// A `path` which is a symlink is followed, so the file it points to is the one replaced, and the
 /// new file is given the permissions of the one it replaces, as a caller may be writing a file of
 /// its own, with its own mode, through a path of its choosing.
@@ -41,7 +64,6 @@ where
     let resolved = fs::canonicalize(path).ok();
     let path = resolved.as_deref().unwrap_or(path);
     let parent = file_parent(path)?;
-    fs::create_dir_all(parent)?;
     let permissions = fs::metadata(path).ok().map(|m| m.permissions());
     let tmp = atomic_tmp_path(path)?;
     // drop any temp file leaked by an earlier crash
@@ -104,8 +126,9 @@ mod tests {
     #[test]
     fn test_atomic_write() {
         let dir = tempfile::tempdir().unwrap();
-        // parent dir does not exist yet: it must be created
-        let path = dir.path().join("sub").join("f.bin");
+        // directory initialization is separate from writing files into it
+        let path = dir.path().join("sub/f.bin");
+        create_dir_synced(path.parent().unwrap()).unwrap();
         atomic_write(&path, b"hello").unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"hello");
         // overwrites cleanly
@@ -124,5 +147,68 @@ mod tests {
         assert!(matches!(res, Err(Error::Internal { .. })));
         assert_eq!(fs::read(&path).unwrap(), b"world!!");
         assert!(!tmp.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_follows_symlink_and_preserves_permissions() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("target");
+        fs::write(&target, b"before").unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o640)).unwrap();
+        let links = dir.path().join("links");
+        fs::create_dir(&links).unwrap();
+        let link = links.join("link");
+        symlink("../target", &link).unwrap();
+
+        atomic_write(&link, b"after").unwrap();
+
+        assert!(
+            fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(fs::read(&target).unwrap(), b"after");
+        assert_eq!(
+            fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+            0o640
+        );
+    }
+
+    #[test]
+    fn writes_require_an_initialized_parent() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing_parent = dir.path().join("missing");
+        assert_eq!(
+            create_dir_synced(&missing_parent.join("child"))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::NotFound
+        );
+        assert!(matches!(
+            atomic_write(&missing_parent.join("f.bin"), b"data"),
+            Err(Error::IO { .. })
+        ));
+        assert!(!missing_parent.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn existing_directory_is_synced() {
+        let dir = tempfile::tempdir().unwrap();
+        let existing = dir.path().join("existing");
+        fs::create_dir(&existing).unwrap();
+        let permissions = fs::metadata(dir.path()).unwrap().permissions();
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o311)).unwrap();
+        let parent_readable = fs::File::open(dir.path()).is_ok();
+        let result = create_dir_synced(&existing);
+        fs::set_permissions(dir.path(), permissions).unwrap();
+
+        // privileged users can still read directories without read permission
+        if parent_readable {
+            return;
+        }
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
     }
 }

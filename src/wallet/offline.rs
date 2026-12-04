@@ -3544,7 +3544,7 @@ pub trait WalletOffline: WalletBackup {
             )?;
             stock.store_spv_proofs(spv_proofs)?;
             let asset_transfer_dir = self.get_asset_transfer_dir(transfer_dir, asset_id);
-            fs::create_dir_all(&asset_transfer_dir)?;
+            create_dir_synced(&asset_transfer_dir)?;
             let consignment_path = self.get_send_consignment_path_impl(asset_transfer_dir);
             atomic_write_with(&consignment_path, |tmp| Ok(consignment.save_file(tmp)?))?;
         }

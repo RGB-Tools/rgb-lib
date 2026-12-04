@@ -11,7 +11,6 @@ use std::{
     time::Instant,
 };
 
-use std::cell::RefCell;
 #[cfg(feature = "_online")]
 use std::path::MAIN_SEPARATOR_STR;
 
@@ -46,6 +45,8 @@ use crate::encryption::ENC_VERSION;
 use crate::keys::Keys;
 #[cfg(all(feature = "electrum", feature = "rgb_fs_store_migration"))]
 use crate::keys::restore_keys;
+#[cfg(unix)]
+use crate::wallet::multisig::HUB_OPS_DIR;
 #[cfg(feature = "_online")]
 use crate::wallet::online::*;
 #[cfg(feature = "electrum")]
