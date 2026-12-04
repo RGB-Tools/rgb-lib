@@ -1288,13 +1288,13 @@ fn fail() {
     println!("setting MOCK_LOCAL_VERSION");
     MOCK_LOCAL_VERSION.replace(Some(s!("0.2")));
     let mut wlt_badversion_multisig =
-        get_test_ms_wallet(&multisig_wlt_keys, format!("{random_str}_1"));
+        get_test_ms_wallet(&multisig_wlt_keys, format!("{random_str}_badversion"));
     let err = ms_go_online_res(&mut wlt_badversion_multisig, &cosigner_tokens[0]).unwrap_err();
     assert_matches!(err, Error::MultisigHubService { details: d } if d == "rgb-lib version mismatch: local version is 0.2 but hub requires 0.3");
 
     // expired token
     let mut wlt_badtoken_multisig =
-        get_test_ms_wallet(&multisig_wlt_keys, format!("{random_str}_3"));
+        get_test_ms_wallet(&multisig_wlt_keys, format!("{random_str}_badtoken"));
     let expired_token = create_token(
         &root_keypair,
         Role::Cosigner(cosigner_xpubs[0].clone()),

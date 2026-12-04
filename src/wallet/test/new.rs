@@ -1,5 +1,7 @@
 use super::*;
 
+use crate::wallet::multisig::{Cosigner, MultisigKeys, MultisigWallet};
+
 fn check_wallet(
     party: &impl OfflineSigParty<W = Wallet>,
     network: BitcoinNetwork,
@@ -354,11 +356,12 @@ fn watch_only_success() {
 
     let bitcoin_network = BitcoinNetwork::Regtest;
     let keys = generate_keys(bitcoin_network, WitnessVersion::Taproot);
+    let data_dir = get_test_data_dir_string();
 
     // watch-only wallet
     let mut wallet_watch = Wallet::new(
         WalletData {
-            data_dir: get_test_data_dir_string(),
+            data_dir: data_dir.clone(),
             bitcoin_network,
             database_type: DatabaseType::Sqlite,
             max_allocations_per_utxo: MAX_ALLOCATIONS_PER_UTXO,
@@ -375,26 +378,7 @@ fn watch_only_success() {
         .unwrap();
     let mut party_watch = party!(wallet_watch, online_watch);
 
-    // signer wallet
-    let mut wallet_sign = Wallet::new(
-        WalletData {
-            data_dir: get_test_data_dir_string(),
-            bitcoin_network,
-            database_type: DatabaseType::Sqlite,
-            max_allocations_per_utxo: MAX_ALLOCATIONS_PER_UTXO,
-            supported_schemas: AssetSchema::VALUES.to_vec(),
-            allow_reckless_schemas: false,
-            address_reuse_vanilla: false,
-            address_reuse_colored_auto: false,
-        },
-        SinglesigKeys::from_keys(&keys, None),
-    )
-    .unwrap();
-
-    // check generated addresses are the same
     let address_watch = party_watch.get_address();
-    let address_signer = wallet_sign.get_address().unwrap();
-    assert_eq!(address_watch, address_signer);
 
     // fund wallet
     fund_wallet(address_watch);
@@ -406,7 +390,37 @@ fn watch_only_success() {
     let unsigned_psbt = party_watch
         .create_utxos_begin_result(false, None, None, FEE_RATE)
         .unwrap();
+    // Compare the same derivation index across sequential watch-only and signing opens.
+    let next_index = party_watch
+        .wallet
+        .bdk_wallet()
+        .spk_index()
+        .last_revealed_index(KeychainKind::Internal)
+        .map_or(0, |index| index + 1);
+    let address_watch = party_watch
+        .wallet
+        .bdk_wallet()
+        .peek_address(KeychainKind::Internal, next_index)
+        .address
+        .to_string();
+    drop(party_watch);
+
+    // signer wallet
+    let mut wallet_sign = Wallet::load(
+        &data_dir,
+        &keys.master_fingerprint,
+        Some(keys.mnemonic.clone()),
+    )
+    .unwrap();
+    assert_eq!(wallet_sign.get_address().unwrap(), address_watch);
     let signed_psbt = wallet_sign.sign_psbt(unsigned_psbt, None).unwrap();
+    drop(wallet_sign);
+
+    let mut wallet_watch = Wallet::load(&data_dir, &keys.master_fingerprint, None).unwrap();
+    let online_watch = wallet_watch
+        .go_online(test_go_online_options(None))
+        .unwrap();
+    let mut party_watch = party!(wallet_watch, online_watch);
     party_watch
         .wallet
         .create_utxos_end(online_watch, signed_psbt)
@@ -582,6 +596,7 @@ fn supported_schemas() {
     let rcv_transfer = rcv_party_uda.get_test_transfer_recipient(&receive_data.recipient_id);
     let (rcv_transfer_data, _) = rcv_party_uda.get_test_transfer_data(&rcv_transfer);
     assert_eq!(rcv_transfer_data.status, TransferStatus::Failed);
+    drop(party_nia);
 
     // wallet (CFA schema supported)
     let mut wallet_cfa = Wallet::new(
@@ -617,6 +632,7 @@ fn supported_schemas() {
     )]);
     let result = party_cfa.send_result(&recipient_map);
     assert_matches!(result, Err(Error::UnsupportedSchema { asset_schema: _ }));
+    drop(party_cfa);
 
     // wallet (BFA schema supported)
     let mut wallet_bfa = Wallet::new(
@@ -652,6 +668,7 @@ fn supported_schemas() {
     )]);
     let result = party_bfa.send_result(&recipient_map);
     assert_matches!(result, Err(Error::UnsupportedSchema { asset_schema: _ }));
+    drop(party_bfa);
 
     // wallet (no schema supported)
     let result = Wallet::new(
@@ -813,4 +830,128 @@ fn legacy_bdk_store_is_imported() {
 
     // the legacy store is gone, so an older rgb-lib cannot pick up the stale copy
     assert!(!dir.sub_path(BDK_DB_NAME).exists());
+}
+
+#[test]
+#[parallel]
+fn constructor_failure_releases_ownership() {
+    let data_dir = PrivateDataDir::new();
+    let keys = generate_keys(BitcoinNetwork::Regtest, WitnessVersion::Taproot);
+    let wallet_keys = SinglesigKeys::from_keys(&keys, None);
+    let mut wallet_data = data_dir.wallet_data();
+    wallet_data.supported_schemas.clear();
+    let err = Wallet::new(wallet_data, wallet_keys.clone()).err().unwrap();
+    assert_matches!(err, Error::NoSupportedSchemas);
+    let wallet = Wallet::new(data_dir.wallet_data(), wallet_keys).unwrap();
+    let manifest_path = wallet.get_wallet_dir().join(WALLET_MANIFEST_FILE);
+    drop(wallet);
+
+    let manifest = fs::read(&manifest_path).unwrap();
+    fs::write(&manifest_path, b"invalid manifest").unwrap();
+    assert!(Wallet::load(&data_dir.string(), &keys.master_fingerprint, None).is_err());
+    fs::write(&manifest_path, manifest).unwrap();
+    let _wallet = Wallet::load(&data_dir.string(), &keys.master_fingerprint, None).unwrap();
+}
+
+#[test]
+#[parallel]
+fn simultaneous_creation_has_one_owner() {
+    let data_dir = PrivateDataDir::new();
+    let keys = generate_keys(BitcoinNetwork::Regtest, WitnessVersion::Taproot);
+    let barrier = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        let open = || {
+            let result = Wallet::new(
+                data_dir.wallet_data(),
+                SinglesigKeys::from_keys(&keys, None),
+            );
+            // Hold the winner until both opens finish.
+            barrier.wait();
+            result
+        };
+        let first = scope.spawn(open);
+        let second = scope.spawn(open);
+        let results = [first.join().unwrap(), second.join().unwrap()];
+        assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
+        let error = results.into_iter().find_map(Result::err).unwrap();
+        assert_matches!(error, Error::WalletAlreadyOpen { .. });
+    });
+    let _wallet = Wallet::new(
+        data_dir.wallet_data(),
+        SinglesigKeys::from_keys(&keys, None),
+    )
+    .unwrap();
+}
+
+#[test]
+#[parallel]
+fn existing_lockfile_is_preserved_and_io_errors_propagate() {
+    let data_dir = PrivateDataDir::new();
+    let keys = generate_keys(BitcoinNetwork::Regtest, WitnessVersion::Taproot);
+    let wallet_dir = data_dir.sub_path(&keys.master_fingerprint);
+    fs::create_dir(&wallet_dir).unwrap();
+    let lock_path = wallet_dir.join(WALLET_LOCK_FILE);
+    fs::write(&lock_path, b"existing lockfile").unwrap();
+    let wallet = Wallet::new(
+        data_dir.wallet_data(),
+        SinglesigKeys::from_keys(&keys, None),
+    )
+    .unwrap();
+    drop(wallet);
+    assert_eq!(fs::read(&lock_path).unwrap(), b"existing lockfile");
+
+    fs::remove_file(&lock_path).unwrap();
+    fs::create_dir(&lock_path).unwrap();
+    let err = Wallet::load(&data_dir.string(), &keys.master_fingerprint, None)
+        .err()
+        .unwrap();
+    assert_matches!(err, Error::IO { .. });
+}
+
+#[test]
+#[parallel]
+fn multisig_ownership() {
+    let data_dir = PrivateDataDir::new();
+    let cosigners = (0..2)
+        .map(|_| {
+            Cosigner::from_keys(
+                &generate_keys(BitcoinNetwork::Regtest, WitnessVersion::Taproot),
+                None,
+            )
+        })
+        .collect();
+    let keys = MultisigKeys::new(cosigners, 2, 2);
+    let wallet = MultisigWallet::new(data_dir.wallet_data(), keys.clone()).unwrap();
+    let err = MultisigWallet::new(data_dir.wallet_data(), keys.clone())
+        .err()
+        .unwrap();
+    assert_matches!(err, Error::WalletAlreadyOpen { .. });
+    drop(wallet);
+    let _wallet = MultisigWallet::new(data_dir.wallet_data(), keys).unwrap();
+}
+
+#[test]
+#[parallel]
+fn multisig_zero_allocations_leaves_no_files() {
+    let data_dir = PrivateDataDir::new();
+    let cosigners = (0..2)
+        .map(|_| {
+            Cosigner::from_keys(
+                &generate_keys(BitcoinNetwork::Regtest, WitnessVersion::Taproot),
+                None,
+            )
+        })
+        .collect();
+    let keys = MultisigKeys::new(cosigners, 2, 2);
+    let mut invalid_data = data_dir.wallet_data();
+    invalid_data.max_allocations_per_utxo = 0;
+    let error = MultisigWallet::new(invalid_data.clone(), keys.clone())
+        .err()
+        .unwrap();
+    assert_matches!(error, Error::NoMaxAllocationsPerUtxo);
+    assert_eq!(fs::read_dir(data_dir.path()).unwrap().count(), 0);
+
+    let _wallet = MultisigWallet::new(data_dir.wallet_data(), keys.clone()).unwrap();
+    let error = MultisigWallet::new(invalid_data, keys).err().unwrap();
+    assert_matches!(error, Error::NoMaxAllocationsPerUtxo);
 }

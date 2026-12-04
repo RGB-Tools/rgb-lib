@@ -27,13 +27,17 @@ as long as the version is 0.*, API breaking changes should be expected.
 > Using the same wallet (mnemonic phrase) on multiple directories or devices
 > can lead to RGB asset loss due to improper UTXO management.
 >
-> This includes keeping two instances live on a single data directory: an
-> instance loads its BDK state from the database when it is created and does not
-> re-read it afterwards, so the two immediately drift apart. They will hand out
-> the same addresses, causing address reuse, and each will persist state the
-> other is unaware of. A watch-only wallet and its signing counterpart are no
-> exception: keep a single instance performing wallet operations and use the
-> other one only to sign.
+> Concurrent opens of the same directory return `WalletAlreadyOpen`, including
+> watch-only/signing roles. Drop the wallet before reopening; GC bindings must
+> release it explicitly. Never delete `wallet.lock`: deleting it while in use can
+> bypass the lock.
+>
+> Some FUSE/CIFS/NFS setups have unsupported or unreliable locking.
+> Open wallets after a fork without exec to avoid inherited locks.
+> On iOS, use the app's own container or release before suspension to avoid
+> termination for holding locks in a shared App Group container.
+> On Windows, backup/sync tools may fail to read `wallet.lock`; delayed crash
+> cleanup can briefly cause `WalletAlreadyOpen` on restart.
 
 This library is intended to exclusively handle all UTXOs for the wallet. Using
 the same mnemonic phrase on any other device, including with this same library,

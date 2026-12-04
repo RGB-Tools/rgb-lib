@@ -192,7 +192,9 @@ interface RgbLibError {
   UnsupportedSchema(AssetSchema asset_schema);
   UnsupportedTransportType();
   UnsupportedWalletManifestVersion(string version);
+  WalletAlreadyOpen(string path);
   WalletDirAlreadyExists(string path);
+  WalletRestoreIncomplete(string path);
   WalletSettingMismatch(string setting, string expected, string provided);
   WatchOnly();
   WrongOperation(string txid);

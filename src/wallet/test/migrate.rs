@@ -163,8 +163,9 @@ fn migrate_legacy_fs_store() {
     let deleting_dir = wallet_dir.join(RGB_RUNTIME_DELETING_DIR);
     fs::create_dir(&deleting_dir).unwrap();
     fs::write(deleting_dir.join("stash.dat"), b"leftover").unwrap();
+    drop(wallet);
     let wallet_data = get_test_wallet_data(data_dir.to_str().unwrap());
-    Wallet::new(wallet_data, SinglesigKeys::from_keys(&keys, None)).unwrap();
+    let wallet = Wallet::new(wallet_data, SinglesigKeys::from_keys(&keys, None)).unwrap();
     assert!(!deleting_dir.exists());
 
     // nor does such a leftover ride along in backups

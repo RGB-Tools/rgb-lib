@@ -205,15 +205,33 @@ impl RgbWalletOpsOnline for Wallet {}
 impl Wallet {
     /// Create a new RGB singlesig wallet based on the provided [`WalletData`] and
     /// [`SinglesigKeys`].
+    ///
+    /// Returns [`Error::WalletAlreadyOpen`] if another instance owns the directory.
+    /// Returns [`Error::WalletRestoreIncomplete`] if an interrupted restore needs to be retried.
     pub fn new(wallet_data: WalletData, keys: SinglesigKeys) -> Result<Self, Error> {
+        let descriptors = keys.build_descriptors(&wallet_data.bitcoin_network)?;
+        if wallet_data.max_allocations_per_utxo == 0 {
+            return Err(Error::NoMaxAllocationsPerUtxo);
+        }
+        let (wallet_dir, directory_lock) =
+            lock_wallet_dir(&wallet_data.data_dir, &keys.master_fingerprint, true)?;
+        Self::new_locked(wallet_data, keys, wallet_dir, directory_lock, descriptors)
+    }
+
+    fn new_locked(
+        wallet_data: WalletData,
+        keys: SinglesigKeys,
+        wallet_dir: PathBuf,
+        directory_lock: fs::File,
+        descriptors: (WalletDescriptors, bool),
+    ) -> Result<Self, Error> {
         let wdata = wallet_data.clone();
 
         // wallet keys
-        let (descs, watch_only) = keys.build_descriptors(&wdata.bitcoin_network)?;
+        let (descs, watch_only) = descriptors;
 
         // wallet directory and file logging setup
-        let (wallet_dir, logger, _logger_guard) =
-            setup_new_wallet(&wallet_data, &keys.master_fingerprint)?;
+        let (logger, _logger_guard) = setup_new_wallet(&wallet_data, &wallet_dir)?;
 
         // reject settings the wallet wasn't created with before any of them reaches the database
         WalletManifest::check_settings_unchanged(&wallet_dir, &wallet_data, &keys)?;
@@ -298,6 +316,7 @@ impl Wallet {
                 bdk_pending: Arc::new(Mutex::new(ChangeSet::default())),
                 #[cfg(feature = "_online")]
                 online_data: None,
+                _directory_lock: directory_lock,
             },
             keys,
             signers,
@@ -313,16 +332,18 @@ impl Wallet {
     ///
     /// Wallets created before manifest support, or never opened with [`Wallet::new`] since, have
     /// no manifest and cannot be loaded; call [`Wallet::new`] once to write one.
+    ///
+    /// The directory is locked before checking the manifest. If the directory exists, this may
+    /// create a persistent `wallet.lock` file even when loading fails.
+    ///
+    /// Returns [`Error::WalletAlreadyOpen`] if another instance owns the directory.
+    /// Returns [`Error::WalletRestoreIncomplete`] if an interrupted restore needs to be retried.
     pub fn load(
         data_dir: &str,
         master_fingerprint: &str,
         mnemonic: Option<String>,
     ) -> Result<Self, Error> {
-        let data_dir_path = Path::new(data_dir);
-        if !data_dir_path.exists() {
-            return Err(Error::InexistentDataDir);
-        }
-        let wallet_dir = fs::canonicalize(data_dir_path)?.join(master_fingerprint);
+        let (wallet_dir, directory_lock) = lock_wallet_dir(data_dir, master_fingerprint, false)?;
         let manifest = WalletManifest::read(&wallet_dir)?;
         // a manifest reached via a renamed wallet directory would make `new` set up a second,
         // unrelated wallet at the fingerprint the manifest names
@@ -330,7 +351,8 @@ impl Wallet {
             return Err(Error::FingerprintMismatch);
         }
         let (wallet_data, keys) = manifest.into_parts(data_dir.to_string(), mnemonic);
-        Self::new(wallet_data, keys)
+        let descriptors = keys.build_descriptors(&wallet_data.bitcoin_network)?;
+        Self::new_locked(wallet_data, keys, wallet_dir, directory_lock, descriptors)
     }
 
     /// Return the bitcoin keys of the wallet.

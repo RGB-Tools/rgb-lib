@@ -1017,10 +1017,24 @@ pub enum Error {
         version: String,
     },
 
+    /// Another wallet instance owns the directory
+    #[error("Wallet directory is already open: {path}")]
+    WalletAlreadyOpen {
+        /// The wallet directory path
+        path: String,
+    },
+
     /// The specified wallet directory already exists
     #[error("The specified wallet directory already exists: {path}")]
     WalletDirAlreadyExists {
         /// The directory path
+        path: String,
+    },
+
+    /// A restore was interrupted; restore the backup again
+    #[error("Wallet restore is incomplete; restore the backup again: {path}")]
+    WalletRestoreIncomplete {
+        /// The wallet directory path
         path: String,
     },
 

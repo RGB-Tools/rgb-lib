@@ -13,6 +13,8 @@ pub(crate) const BDK_PENDING_FILE: &str = "bdk_pending.json";
 pub(crate) const NUM_KNOWN_SCHEMAS: usize = 5;
 
 pub(crate) const RGB_LIB_DB_NAME: &str = "rgb_lib_db";
+pub(crate) const WALLET_LOCK_FILE: &str = "wallet.lock";
+pub(crate) const WALLET_RESTORE_MARKER: &str = "restore.in_progress";
 
 // extension received consignment files were saved with before RGB_BIN_EXTENSION
 const LEGACY_RGB_BIN_EXTENSION: &str = "rgbc";
@@ -243,6 +245,8 @@ pub struct WalletInternals {
     pub(crate) bdk_pending: Arc<Mutex<ChangeSet>>,
     #[cfg(feature = "_online")]
     pub(crate) online_data: Option<OnlineData>,
+    // Drop other fields before releasing ownership; this does not wait for SQLite worker cleanup.
+    pub(crate) _directory_lock: fs::File,
 }
 
 impl WalletInternals {
@@ -529,25 +533,76 @@ pub(crate) fn setup_bdk<P: AsRef<Path>>(
     Ok(bdk_wallet)
 }
 
-pub(crate) fn setup_new_wallet(
-    wallet_data: &WalletData,
+// Never delete the lockfile: another opener could otherwise lock a different inode.
+pub(crate) fn lock_wallet_dir(
+    data_dir: &str,
     fingerprint: &str,
-) -> Result<(PathBuf, Logger, AsyncGuard), Error> {
-    if wallet_data.max_allocations_per_utxo == 0 {
-        return Err(Error::NoMaxAllocationsPerUtxo);
+    create: bool,
+) -> Result<(PathBuf, fs::File), Error> {
+    let (wallet_dir, lock) = lock_wallet_dir_for_restore(data_dir, fingerprint, create)?;
+    if wallet_dir.join(WALLET_RESTORE_MARKER).try_exists()? {
+        return Err(Error::WalletRestoreIncomplete {
+            path: wallet_dir.to_string_lossy().into_owned(),
+        });
     }
-    let data_dir_path = Path::new(&wallet_data.data_dir);
+    Ok((wallet_dir, lock))
+}
+
+// Restores can recover an interrupted restore, but constructors must not open it.
+pub(crate) fn lock_wallet_dir_for_restore(
+    data_dir: &str,
+    fingerprint: &str,
+    create: bool,
+) -> Result<(PathBuf, fs::File), Error> {
+    let mut components = Path::new(fingerprint).components();
+    if !matches!(
+        components.next(),
+        Some(std::path::Component::Normal(name)) if name == std::ffi::OsStr::new(fingerprint)
+    ) || components.next().is_some()
+    {
+        return Err(Error::InvalidFingerprint);
+    }
+    let data_dir_path = Path::new(data_dir);
     if !data_dir_path.exists() {
         return Err(Error::InexistentDataDir);
     }
     let data_dir_path = fs::canonicalize(data_dir_path)?;
     let wallet_dir = data_dir_path.join(fingerprint);
-    if !wallet_dir.exists() {
-        fs::create_dir(&wallet_dir)?;
-        fs::create_dir(wallet_dir.join(ASSETS_DIR))?;
-        fs::create_dir(wallet_dir.join(MEDIA_DIR))?;
+    if create {
+        fs::create_dir_all(&wallet_dir)?;
+    } else if !wallet_dir.exists() {
+        return Err(Error::InexistentWalletManifest {
+            path: wallet_dir
+                .join(WALLET_MANIFEST_FILE)
+                .to_string_lossy()
+                .into_owned(),
+        });
     }
-    let (logger, logger_guard) = setup_logger(&wallet_dir, None)?;
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(wallet_dir.join(WALLET_LOCK_FILE))?;
+    match lock.try_lock() {
+        Ok(()) => Ok((wallet_dir, lock)),
+        Err(fs::TryLockError::WouldBlock) => Err(Error::WalletAlreadyOpen {
+            path: wallet_dir.to_string_lossy().into_owned(),
+        }),
+        Err(fs::TryLockError::Error(e)) => Err(e.into()),
+    }
+}
+
+pub(crate) fn setup_new_wallet(
+    wallet_data: &WalletData,
+    wallet_dir: &Path,
+) -> Result<(Logger, AsyncGuard), Error> {
+    if wallet_data.max_allocations_per_utxo == 0 {
+        return Err(Error::NoMaxAllocationsPerUtxo);
+    }
+    fs::create_dir_all(wallet_dir.join(ASSETS_DIR))?;
+    fs::create_dir_all(wallet_dir.join(MEDIA_DIR))?;
+    let (logger, logger_guard) = setup_logger(wallet_dir, None)?;
     info!(logger.clone(), "New wallet in '{:?}'", wallet_dir);
     let panic_logger = logger.clone();
     let prev_hook = panic::take_hook();
@@ -555,7 +610,7 @@ pub(crate) fn setup_new_wallet(
         error!(panic_logger.clone(), "PANIC: {:?}", info);
         prev_hook(info);
     }));
-    Ok((wallet_dir, logger, logger_guard))
+    Ok((logger, logger_guard))
 }
 
 pub trait WalletCore {

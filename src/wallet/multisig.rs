@@ -1068,6 +1068,8 @@ enum PostData {
 impl MultisigWallet {
     /// Create a new RGB multisig wallet based on the provided [`WalletData`] and
     /// [`MultisigKeys`].
+    ///
+    /// Returns [`Error::WalletAlreadyOpen`] if another instance owns the directory.
     pub fn new(wallet_data: WalletData, keys: MultisigKeys) -> Result<Self, Error> {
         // cosigners derive addresses through the hub, which can't reuse them
         if wallet_data.address_reuse_vanilla || wallet_data.address_reuse_colored_auto {
@@ -1079,12 +1081,17 @@ impl MultisigWallet {
 
         // wallet keys
         let descs = keys.build_descriptors(wdata.bitcoin_network)?;
+        if wdata.max_allocations_per_utxo == 0 {
+            return Err(Error::NoMaxAllocationsPerUtxo);
+        }
 
         // wallet directory and file logging setup
         let fingerprint = hash_bytes_hex(format!("{}|{}", descs.colored, descs.vanilla).as_bytes())
             [..8]
             .to_string();
-        let (wallet_dir, logger, _logger_guard) = setup_new_wallet(&wallet_data, &fingerprint)?;
+        let (wallet_dir, directory_lock) =
+            lock_wallet_dir(&wallet_data.data_dir, &fingerprint, true)?;
+        let (logger, _logger_guard) = setup_new_wallet(&wallet_data, &wallet_dir)?;
         fs::create_dir_all(wallet_dir.join(HUB_OPS_DIR))?;
 
         // setup rgb-lib DB
@@ -1123,6 +1130,7 @@ impl MultisigWallet {
                 bdk_pending: Arc::new(Mutex::new(ChangeSet::default())),
                 #[cfg(feature = "_online")]
                 online_data: None,
+                _directory_lock: directory_lock,
             },
             keys,
         })

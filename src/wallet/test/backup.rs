@@ -131,7 +131,7 @@ fn fail() {
     let target_dir = wallet_dir.parent().unwrap();
     let result = restore_backup(backup_file, PASSWORD, target_dir.to_str().unwrap());
     assert!(
-        matches!(result, Err(Error::WalletDirAlreadyExists { path: td }) if td == wallet_dir.to_str().unwrap())
+        matches!(result, Err(Error::WalletAlreadyOpen { path: td }) if td == wallet_dir.to_str().unwrap())
     );
 
     // restore with wrong password
