@@ -206,6 +206,93 @@ fn fail() {
     assert_matches!(result, Err(Error::RgbInspection { details: d }) if d.contains("doesn't commit to"));
 }
 
+/// A PSBT with a P2TR output before the OP_RETURN one is refused, also without a wallet: consensus
+/// only considers the first OP_RETURN or P2TR output, so it ignores the opret commitment the
+/// fascia proof verifies.
+#[cfg(feature = "electrum")]
+#[test]
+#[parallel]
+fn fail_ignored_commitment() {
+    initialize();
+
+    // wallets
+    let mut party = get_funded_party!();
+    let mut rcv_party = get_funded_party!();
+
+    let asset = party.issue_asset_nia(None);
+    let receive_data = rcv_party.blind_receive();
+    let recipient_map = HashMap::from([(
+        asset.asset_id.clone(),
+        vec![Recipient {
+            assignment: Assignment::Fungible(AMOUNT_SMALL),
+            recipient_id: receive_data.recipient_id.clone(),
+            witness_data: None,
+            transport_endpoints: TRANSPORT_ENDPOINTS.clone(),
+            public_key: Some(receive_data.public_key.clone()),
+            expiration_timestamp: Some(receive_data.expiration_timestamp),
+            encryption: Encryption::Optional,
+        }],
+    )]);
+    let res = party.send_begin_result(&recipient_map).unwrap();
+    let details = res.details;
+    party
+        .wallet
+        .inspect_fascia(
+            res.psbt.clone(),
+            details.fascia_path.clone(),
+            Some(details.entropy),
+            MAX_FASCIA_SIZE,
+            MAX_FASCIA_BUNDLES,
+        )
+        .unwrap();
+
+    // add a P2TR output before the OP_RETURN one, which still carries the commitment, and make
+    // the fascia the one of the resulting transaction
+    let mut psbt = Psbt::from_str(&res.psbt).unwrap();
+    let opret_vout = psbt
+        .unsigned_tx
+        .output
+        .iter()
+        .position(|o| o.script_pubkey.is_op_return())
+        .unwrap();
+    let p2tr_script = BdkAddress::from_str(&rcv_party.get_address())
+        .unwrap()
+        .assume_checked()
+        .script_pubkey();
+    assert!(p2tr_script.is_p2tr());
+    psbt.unsigned_tx.output.insert(
+        opret_vout,
+        TxOut {
+            value: BdkAmount::from_sat(1000),
+            script_pubkey: p2tr_script,
+        },
+    );
+    psbt.outputs.insert(opret_vout, Default::default());
+    let mut fascia = read_fascia(Path::new(&details.fascia_path)).unwrap();
+    fascia.update_witness_tx(psbt.unsigned_tx.clone());
+    let fascia_file = tempfile::NamedTempFile::with_prefix("inspect_fascia::").unwrap();
+    write_fascia(fascia_file.path(), &fascia).unwrap();
+    let fascia_path = fascia_file.path().to_string_lossy().to_string();
+
+    let result = party.wallet.inspect_fascia(
+        psbt.to_string(),
+        fascia_path.clone(),
+        Some(details.entropy),
+        MAX_FASCIA_SIZE,
+        MAX_FASCIA_BUNDLES,
+    );
+    assert_matches!(result, Err(Error::RgbInspection { .. }));
+    let result = inspect_fascia(
+        psbt.to_string(),
+        fascia_path,
+        Some(details.entropy),
+        MAX_FASCIA_SIZE,
+        MAX_FASCIA_BUNDLES,
+        BitcoinNetwork::Regtest,
+    );
+    assert_matches!(result, Err(Error::RgbInspection { .. }));
+}
+
 /// An input spending another transition of the same bundle is resolved by the bundle itself, so
 /// concealing the seal it's assigned to, which changes no commitment, makes the inspection fail,
 /// also without a wallet.
