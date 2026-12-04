@@ -1489,7 +1489,7 @@ pub struct ReceiveDataInternal {
     pub(crate) address: Option<String>,
     /// For a witness receive reusing an address, the earlier witness receives on it that don't
     /// share its data directory yet, to be marked as sharing it when this receive is stored
-    #[cfg_attr(not(feature = "_online"), allow(dead_code))]
+    #[cfg(feature = "_online")]
     pub(crate) earlier_receives_to_share: Vec<DbTransfer>,
 }
 

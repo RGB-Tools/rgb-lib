@@ -1938,6 +1938,7 @@ impl MultisigWallet {
             invoice_deadline: None,
             receive_dir: None,
             address,
+            #[cfg(feature = "_online")]
             earlier_receives_to_share: vec![],
         };
         let batch_transfer_idx =

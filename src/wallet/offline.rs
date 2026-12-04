@@ -1478,8 +1478,6 @@ pub trait WalletOffline: WalletBackup {
         } else {
             vec![]
         };
-        #[cfg(not(feature = "_online"))]
-        let earlier_receives_to_share = vec![];
         let (schema, contract_id) = if let Some(aid) = asset_id.clone() {
             let asset = txn.check_asset_exists(aid.clone())?;
             let contract_id = ContractId::from_str(&aid).expect("invalid contract ID");
@@ -1665,6 +1663,7 @@ pub trait WalletOffline: WalletBackup {
             invoice_deadline,
             receive_dir,
             address: witness_address,
+            #[cfg(feature = "_online")]
             earlier_receives_to_share,
         })
     }

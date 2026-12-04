@@ -548,19 +548,11 @@ impl IndexerClient {
     }
 }
 
-/// Status of the Bitcoin Core node indexes relevant to RGB.
+/// Check the Bitcoin Core node indexes relevant to RGB, failing if it has no synced transaction
+/// index, needed as RGB witnesses are looked up by TXID alone, and returning whether it has a
+/// synced block filter index.
 #[cfg(feature = "bitcoind_validation")]
-pub(crate) struct BitcoindIndexes {
-    #[cfg_attr(not(feature = "bitcoind"), allow(dead_code))]
-    pub(crate) block_filters: bool,
-}
-
-/// Which indexes the Bitcoin Core node maintains and has finished building, failing if it has no
-/// synced transaction index, needed as RGB witnesses are looked up by TXID alone.
-#[cfg(feature = "bitcoind_validation")]
-pub(crate) fn checked_bitcoind_indexes(
-    client: &BitcoindRpcClient,
-) -> Result<BitcoindIndexes, Error> {
+pub(crate) fn checked_bitcoind_indexes(client: &BitcoindRpcClient) -> Result<bool, Error> {
     let info = client.get_index_info().map_err(IndexerError::from)?;
     let synced = |status: Option<BitcoindIndexStatus>| matches!(status, Some(s) if s.synced);
     if !synced(info.txindex) {
@@ -568,9 +560,7 @@ pub(crate) fn checked_bitcoind_indexes(
             details: s!("bitcoind has no synced transaction index (-txindex)"),
         });
     }
-    Ok(BitcoindIndexes {
-        block_filters: synced(info.basic_block_filter_index),
-    })
+    Ok(synced(info.basic_block_filter_index))
 }
 
 /// Build the witness resolver for the indexer described by `indexer_config`, checking it's for the

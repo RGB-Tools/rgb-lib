@@ -442,7 +442,7 @@ pub(crate) fn get_indexer_and_resolver(
     #[allow(irrefutable_let_patterns)]
     #[cfg(feature = "bitcoind")]
     if let Indexer::Bitcoind(client) = &mut indexer {
-        client.block_filters = checked_bitcoind_indexes(&client.inner)?.block_filters;
+        client.block_filters = checked_bitcoind_indexes(&client.inner)?;
     }
 
     let resolver = get_resolver(indexer_config, bitcoin_network)?;
