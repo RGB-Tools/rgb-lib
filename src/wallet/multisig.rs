@@ -281,6 +281,11 @@ impl WalletOnline for MultisigWallet {
         false
     }
 
+    // every cosigner ends an operation, which another one may have failed in the meantime
+    fn shares_operations(&self) -> bool {
+        true
+    }
+
     // every cosigner downloads the consignment from the recipient proxy
     fn releases_received_transfer_data(&self) -> bool {
         false

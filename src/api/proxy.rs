@@ -443,6 +443,19 @@ impl ProxyClient {
         params_json: String,
         file: multipart::Part,
     ) -> Result<JsonRpcResponse<R>, Error> {
+        self.call_multipart_tracked(method, params_json, file, &mut false)
+    }
+
+    /// Same as [`call_multipart`](Self::call_multipart), setting `maybe_received` if the proxy
+    /// may have received the request, i.e. unless the connection to it could not be established.
+    /// This doesn't depend on what the proxy answers, which a malicious one can make up.
+    fn call_multipart_tracked<R: serde::de::DeserializeOwned>(
+        &self,
+        method: &str,
+        params_json: String,
+        file: multipart::Part,
+        maybe_received: &mut bool,
+    ) -> Result<JsonRpcResponse<R>, Error> {
         let form = multipart::Form::new()
             .text("method", method.to_string())
             .text("jsonrpc", "2.0")
@@ -453,9 +466,16 @@ impl ProxyClient {
             .post(&self.base_url)
             .multipart(form)
             .send()
-            .map_err(Self::req_err)?
-            .json::<JsonRpcResponse<R>>()
-            .map_err(Self::req_err)
+            .map_err(|e| {
+                if !e.is_connect() {
+                    *maybe_received = true;
+                }
+                Self::req_err(e)
+            })
+            .and_then(|res| {
+                *maybe_received = true;
+                res.json::<JsonRpcResponse<R>>().map_err(Self::req_err)
+            })
     }
 
     pub(crate) fn get_info(&self) -> Result<JsonRpcResponse<ServerInfoResponse>, Error> {
@@ -506,12 +526,15 @@ impl ProxyClient {
         )
     }
 
+    /// Post a consignment, setting `maybe_received` if the proxy may have received the request
+    /// (whatever the outcome of the call).
     pub(crate) fn post_consignment<P: AsRef<Path>>(
         &self,
         data: &PostConsignmentData,
         consignment_path: P,
         pow_timestamp: &str,
         pow_nonce: &str,
+        maybe_received: &mut bool,
     ) -> Result<JsonRpcResponse<bool>, Error> {
         let file_size = Self::file_size(consignment_path.as_ref())?;
         let params = serde_json::to_string(&PostConsignmentParams {
@@ -521,10 +544,11 @@ impl ProxyClient {
             pow_nonce: pow_nonce.to_string(),
         })
         .expect("serializable");
-        self.call_multipart(
+        self.call_multipart_tracked(
             "consignment.post",
             params,
             multipart::Part::file(consignment_path)?,
+            maybe_received,
         )
     }
 
@@ -866,6 +890,49 @@ mod tests {
     }
 
     #[test]
+    fn post_consignment_tracks_reception() {
+        let tmp_path = tempfile::NamedTempFile::new().unwrap();
+        let data = PostConsignmentData {
+            invoice_id: s!("iid"),
+            transfer_id: s!("123"),
+            sender_transport_endpoint: s!("rpc://x"),
+            sender_pk: s!("pk"),
+            consignment_hash: s!("h"),
+            batch: false,
+            signature: s!("00"),
+        };
+        let post = |url: &str| {
+            let mut maybe_received = false;
+            let res = ProxyClient::new(url).unwrap().post_consignment(
+                &data,
+                tmp_path.path(),
+                "999",
+                "0",
+                &mut maybe_received,
+            );
+            (res.is_ok(), maybe_received)
+        };
+
+        // the connection cannot be established: the request was not received
+        assert_eq!(post("http://127.0.0.1:1"), (false, false));
+
+        // the proxy answers, whatever it answers: the request was received
+        let mut server = mockito::Server::new();
+        for (body, parsed) in [
+            ("not json", false),
+            (r#"{"jsonrpc":"2.0","id":null,"result":true}"#, true),
+            (
+                r#"{"jsonrpc":"2.0","id":null,"error":{"code":-111,"message":"Invoice expired"}}"#,
+                true,
+            ),
+        ] {
+            let mock = server.mock("POST", "/").with_body(body).create();
+            assert_eq!(post(&server.url()), (parsed, true), "{body}");
+            mock.remove();
+        }
+    }
+
+    #[test]
     fn get_consignment_error() {
         assert_proxy_errors(|c| c.get_consignment("123"));
     }
@@ -902,7 +969,7 @@ mod tests {
             batch: false,
             signature: s!("00"),
         };
-        assert_proxy_errors(|c| c.post_consignment(&data, tmp_path.path(), "999", "0"));
+        assert_proxy_errors(|c| c.post_consignment(&data, tmp_path.path(), "999", "0", &mut false));
     }
 
     #[test]

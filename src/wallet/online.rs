@@ -97,6 +97,21 @@ fn get_ack_signed(
     proxy_client.get_ack(transfer_ids, &signature, &timestamp)
 }
 
+/// Revoke the signed TXs of the operation of `transfer_ids` on the sender proxy (`ack.clean`),
+/// signing the request with the operation (sender) key.
+fn clean_ack_signed(
+    proxy_client: &ProxyClient,
+    transfer_ids: &[String],
+    sender_sk: &ed25519_dalek::SigningKey,
+) -> Result<CleanAckOutcome, Error> {
+    let mut transfer_ids = transfer_ids.to_vec();
+    transfer_ids.sort();
+    let digest = sha256_digest(transfer_ids.concat().as_bytes());
+    let sig = hex::encode(sign_ed25519(sender_sk, &digest));
+    let res = proxy_client.clean_ack(&transfer_ids, &sig)?;
+    clean_ack_outcome(res.error)
+}
+
 /// List the transfers to an invoice on a recipient proxy (`transfer.list`), signing the request
 /// with the recipient key.
 fn list_invoice_transfers(
@@ -871,6 +886,13 @@ pub trait WalletOnline: WalletOffline {
         true
     }
 
+    /// Whether the outgoing operations of the wallet are shared with other wallets (e.g. multisig
+    /// cosigners), each ending them on its own, so that one may find the signed TX of an
+    /// operation it's ending already revoked on the sender proxy by another.
+    fn shares_operations(&self) -> bool {
+        false
+    }
+
     /// Whether the data of a handled incoming transfer can be deleted from the recipient proxy
     /// (`transfer.retrieved`), which is not the case when other wallets sharing the invoice (e.g.
     /// multisig cosigners) still need to download it.
@@ -1021,16 +1043,11 @@ pub trait WalletOnline: WalletOffline {
             // no sender proxy (all recipients out-of-band): nothing to clean
             return Ok(CleanAckOutcome::Revoked);
         };
-        transfer_ids.sort();
         let seed: [u8; 32] = seed.clone().try_into().map_err(|_| Error::Internal {
             details: s!("invalid operation secret key"),
         })?;
         let sk = ed25519_from_seed(&seed);
-        let digest = sha256_digest(transfer_ids.concat().as_bytes());
-        let sig = hex::encode(sign_ed25519(&sk, &digest));
-        let proxy_client = ProxyClient::new(&sender_proxy)?;
-        let res = proxy_client.clean_ack(&transfer_ids, &sig)?;
-        clean_ack_outcome(res.error)
+        clean_ack_signed(&ProxyClient::new(&sender_proxy)?, &transfer_ids, &sk)
     }
 
     fn try_fail_batch_transfer(
@@ -6445,6 +6462,10 @@ pub trait WalletOnline: WalletOffline {
         )))
     }
 
+    /// Post the consignment and media of an asset transfer to each recipient's proxy.
+    ///
+    /// `maybe_delivered` is set once a consignment may have been stored by a recipient proxy
+    /// (see [`post_consignment_with_pow`](Self::post_consignment_with_pow)).
     #[allow(clippy::too_many_arguments)]
     fn post_transfer_data(
         &self,
@@ -6456,6 +6477,7 @@ pub trait WalletOnline: WalletOffline {
         sender_transport_endpoint: Option<&str>,
         consignment_hash: &str,
         batch: bool,
+        maybe_delivered: &mut bool,
     ) -> Result<(), Error> {
         let consignment_path = self.get_send_consignment_path_impl(&asset_transfer_dir);
         // media are identified per transfer by media_id, signing and encryption are deterministic,
@@ -6558,7 +6580,12 @@ pub trait WalletOnline: WalletOffline {
                     }
                 }
 
-                match self.post_consignment_with_pow(&proxy_client, &consignment_data, post_path)? {
+                match self.post_consignment_with_pow(
+                    &proxy_client,
+                    &consignment_data,
+                    post_path,
+                    maybe_delivered,
+                )? {
                     Ok(()) => {}
                     // the transfer cannot be created on this transport endpoint
                     Err(
@@ -6630,11 +6657,17 @@ pub trait WalletOnline: WalletOffline {
     ///
     /// The outer result is for errors that should stop the operation, the inner one for errors
     /// specific to the proxy, which allow trying another transport endpoint.
+    ///
+    /// `maybe_delivered` is set if the proxy may have stored the consignment, i.e. it may have
+    /// received the post, whatever it answered: the recipient chooses its proxy, so an error
+    /// answering the post (a refusal included) doesn't prove the consignment was not stored. It's
+    /// left untouched only when the proxy could not be connected to.
     fn post_consignment_with_pow(
         &self,
         proxy_client: &ProxyClient,
         data: &PostConsignmentData,
         consignment_path: &Path,
+        maybe_delivered: &mut bool,
     ) -> Result<Result<(), Error>, Error> {
         const MAX_POW_ATTEMPTS: u8 = 3;
         let mut difficulty = 0;
@@ -6646,6 +6679,7 @@ pub trait WalletOnline: WalletOffline {
                 consignment_path,
                 &pow_timestamp,
                 &pow_nonce,
+                maybe_delivered,
             )?;
             debug!(self.logger(), "Consignment POST response: {:?}", res);
             let Some(err) = res.error else {
@@ -7921,6 +7955,9 @@ pub trait WalletOnline: WalletOffline {
         // whether the operation was registered earlier and has expired since, so there is nothing
         // left to post
         let mut operation_expired = false;
+        // the sender proxy and the transfer IDs of the operation once registered there, from
+        // when a recipient getting its consignment can obtain the signed TX
+        let mut registration = None;
         if !info_contents.donation && has_proxy_recipients {
             let mut transfer_data: HashMap<String, AckTransferData> = HashMap::new();
             for (asset_id, info_asset) in &info_contents.transfers {
@@ -7993,7 +8030,11 @@ pub trait WalletOnline: WalletOffline {
                     // field still matches what's registered, meaning this error can only happen in
                     // the described case (nulled) and is not a real conflict, so continue posting
                     // the consignment(s) and updating local state
-                    Error::SignedTxCleared => {}
+                    //
+                    // a wallet not sharing its operations revoked the signed TX itself, after a
+                    // post error at an earlier attempt to end the send: the operation can no
+                    // longer complete, so it's not saved as if it could
+                    Error::SignedTxCleared if self.shares_operations() => {}
                     // the operation has expired: if it was registered earlier (by this wallet
                     // before a crash, or by another multisig cosigner) only the local state is
                     // left to update, from which the refresh settles or fails the operation,
@@ -8008,47 +8049,82 @@ pub trait WalletOnline: WalletOffline {
                     e => return Err(e),
                 }
             }
+            registration = Some((proxy_client, transfer_ids));
         }
 
         // an expired operation can no longer progress, so its consignments are not posted
         if !operation_expired {
-            let mut medias = None;
-            let mut tokens = None;
-            let mut token_medias = None;
-            for (asset_id, info_contents_asset) in info_contents.transfers.iter_mut() {
-                let asset = txn.get_asset(asset_id.clone())?.unwrap();
-                let token = match asset.schema {
-                    AssetSchema::Uda => {
-                        if medias.clone().is_none() {
-                            medias = Some(txn.iter_media()?);
-                            tokens = Some(txn.iter_tokens()?);
-                            token_medias = Some(txn.iter_token_medias()?);
+            let mut maybe_delivered = false;
+            let mut post_all = || -> Result<(), Error> {
+                let mut medias = None;
+                let mut tokens = None;
+                let mut token_medias = None;
+                for (asset_id, info_contents_asset) in info_contents.transfers.iter_mut() {
+                    let asset = txn.get_asset(asset_id.clone())?.unwrap();
+                    let token = match asset.schema {
+                        AssetSchema::Uda => {
+                            if medias.clone().is_none() {
+                                medias = Some(txn.iter_media()?);
+                                tokens = Some(txn.iter_tokens()?);
+                                token_medias = Some(txn.iter_token_medias()?);
+                            }
+                            self.get_asset_token(
+                                asset.idx,
+                                medias.as_ref().unwrap(),
+                                tokens.as_ref().unwrap(),
+                                token_medias.as_ref().unwrap(),
+                            )
                         }
-                        self.get_asset_token(
-                            asset.idx,
-                            medias.as_ref().unwrap(),
-                            tokens.as_ref().unwrap(),
-                            token_medias.as_ref().unwrap(),
-                        )
-                    }
-                    AssetSchema::Nia | AssetSchema::Cfa | AssetSchema::Ifa | AssetSchema::Bfa => {
-                        None
-                    }
-                };
+                        AssetSchema::Nia
+                        | AssetSchema::Cfa
+                        | AssetSchema::Ifa
+                        | AssetSchema::Bfa => None,
+                    };
 
-                // post consignment(s) and optional media(s)
-                let asset_transfer_dir = self.get_asset_transfer_dir(&transfer_dir, asset_id);
-                let consignment_hash = consignment_hashes[asset_id].clone();
-                self.post_transfer_data(
-                    &mut info_contents_asset.recipients,
-                    asset_transfer_dir,
-                    self.get_asset_medias(txn, asset.media_idx, token)?,
-                    &sender_sk,
-                    &sender_pubkey_hex,
-                    sender_transport_endpoint.as_deref(),
-                    &consignment_hash,
-                    batch,
-                )?;
+                    // post consignment(s) and optional media(s)
+                    let asset_transfer_dir = self.get_asset_transfer_dir(&transfer_dir, asset_id);
+                    let consignment_hash = consignment_hashes[asset_id].clone();
+                    self.post_transfer_data(
+                        &mut info_contents_asset.recipients,
+                        asset_transfer_dir,
+                        self.get_asset_medias(txn, asset.media_idx, token)?,
+                        &sender_sk,
+                        &sender_pubkey_hex,
+                        sender_transport_endpoint.as_deref(),
+                        &consignment_hash,
+                        batch,
+                        &mut maybe_delivered,
+                    )?;
+                }
+                Ok(())
+            };
+            if let Err(e) = post_all() {
+                // no post reached a recipient proxy, so no recipient can have the consignment,
+                // nor the signed TX then: nothing happened
+                if !maybe_delivered {
+                    return Err(e);
+                }
+                // a recipient may have the consignment and, through it, the signed TX (embedded
+                // in a donation's, released by the sender proxy once ACKed otherwise), so it may
+                // broadcast it: dropping the operation would lose track of its inputs and change.
+                // A registered operation can still be dropped if the sender proxy revokes its
+                // signed TX before it's released (it cannot be ended again then, a new send is
+                // needed), otherwise it's saved as if the posts succeeded, for the refresh to
+                // settle it if the TX is broadcast or fail it once expired
+                // TODO: replace with the operation journal (RGB-Tools/rgb-lib#128)
+                if let Some((proxy_client, transfer_ids)) = &registration {
+                    match clean_ack_signed(proxy_client, transfer_ids, &sender_sk) {
+                        Ok(CleanAckOutcome::Revoked) => return Err(e),
+                        outcome => warn!(
+                            self.logger(),
+                            "Signed TX not revoked after a failed post ({outcome:?})"
+                        ),
+                    }
+                }
+                warn!(
+                    self.logger(),
+                    "Saving the operation, as a recipient may have its consignment: {e}"
+                );
             }
         }
 
@@ -8803,6 +8879,9 @@ pub trait WalletOnline: WalletOffline {
             Some(&sender_transport_endpoint),
             &consignment_hash,
             false,
+            // a recipient cannot complete the mint with the consignment alone (the TX is not
+            // signed yet), so whether it may have been delivered doesn't matter on error
+            &mut false,
         )?;
 
         Ok(begin_operation_data)

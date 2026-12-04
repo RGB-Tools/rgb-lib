@@ -900,6 +900,7 @@ pub(crate) fn post_test_consignment(
             consignment_path,
             &now().unix_timestamp().to_string(),
             "0",
+            &mut false,
         )
         .unwrap();
     assert_eq!(res.result, Some(true), "{:?}", res.error);
@@ -1152,6 +1153,41 @@ pub(crate) fn expires_at_proxy(expires_at: String) -> (mockito::ServerGuard, moc
         .expect_at_least(1)
         .create();
     (server, mock)
+}
+
+// proxy that forwards every call to the real one, except calls to `fail_method` that are answered
+// with an error with the given code, after the real proxy has handled them if `forward_failed`
+// (e.g. a consignment stored, then reported as not) or without forwarding them otherwise; it also
+// returns its transport endpoint
+#[cfg(feature = "electrum")]
+pub(crate) fn proxy_failing(
+    fail_method: &'static str,
+    forward_failed: bool,
+    code: i64,
+) -> (mockito::ServerGuard, mockito::Mock, String) {
+    let mut server = mockito::Server::new();
+    let mock = server
+        .mock("POST", "/json-rpc")
+        .with_body_from_request(move |req| {
+            let body = req.body().unwrap().clone();
+            let fail = String::from_utf8_lossy(&body).contains(fail_method);
+            let forwarded = if fail && !forward_failed {
+                vec![]
+            } else {
+                forward_to_proxy(req, body)
+            };
+            if fail {
+                return format!(
+                    r#"{{"jsonrpc":"2.0","id":null,"error":{{"code":{code},"message":"error"}}}}"#
+                )
+                .into_bytes();
+            }
+            forwarded
+        })
+        .expect_at_least(1)
+        .create();
+    let endpoint = format!("rpc://{}/json-rpc", server.host_with_port());
+    (server, mock, endpoint)
 }
 
 // forward a request received by a mock proxy to the real one, returning its response body
