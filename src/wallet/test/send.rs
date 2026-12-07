@@ -11605,22 +11605,32 @@ fn out_of_band_mixed_batch() {
             },
         ],
     )]);
-    let operation_result = party.send(recipient_map, FEE_RATE, None);
+    // a transfer waiting for ACKs cannot mix proxy and out-of-band recipients (temporary
+    // limitation): the sender proxy would release the TX to the proxy recipient without waiting
+    // for the out-of-band ACK
+    let result = party.send_begin_result(&recipient_map);
+    assert!(matches!(
+        result,
+        Err(Error::InvalidTransportEndpoints { details: m })
+            if m == "proxy and out-of-band recipients cannot be mixed in the same transfer"
+    ));
+
+    // a donation waits for no ACK, so it can mix them: the TX is broadcast right away
+    let operation_result = party
+        .wallet
+        .send(
+            party.online,
+            recipient_map,
+            true,
+            FEE_RATE,
+            MIN_CONFIRMATIONS,
+            default_send_expiration(),
+            Some(PROXY_ENDPOINT.clone()),
+        )
+        .unwrap();
     let txid = operation_result.txid;
     assert!(!txid.is_empty());
-    assert!(party.check_test_transfer_status_sender(&txid, TransferStatus::WaitingCounterparty));
-
-    // only the proxy recipient is registered on the sender proxy: its transfer stores the
-    // recipient proxy (and the sender proxy) endpoints, the out-of-band one stores none
-    let (send_transfers, _, _) = party.get_test_transfers_sender(&txid);
-    for send_transfer in send_transfers.get(&asset.asset_id).unwrap() {
-        let send_tte_data = party.db_transfer_transport_endpoints_data(send_transfer.idx);
-        if send_transfer.recipient_id.as_deref() == Some(&receive_proxy.recipient_id) {
-            assert_eq!(send_tte_data.len(), 1);
-        } else {
-            assert!(send_tte_data.is_empty());
-        }
-    }
+    assert!(party.check_test_transfer_status_sender(&txid, TransferStatus::WaitingConfirmations));
 
     // the out-of-band recipient validates its consignment (delivered out-of-band)
     let consignment_path = party
@@ -11633,40 +11643,9 @@ fn out_of_band_mixed_batch() {
         .provide_out_of_band_consignment(rcv_out_of_band.online, consignment_path, vec![])
         .unwrap();
     assert_eq!(refreshed.len(), 1);
-    assert_eq!(
-        refreshed.into_values().next().unwrap().updated_status,
-        Some(TransferStatus::WaitingBroadcast)
-    );
 
-    // recording the out-of-band recipient's ACK is not enough on its own: the proxy
-    // recipient hasn't ACKed yet, so the batch stays WaitingCounterparty and nothing is broadcast
-    let res = party
-        .wallet
-        .provide_out_of_band_ack(party.online, receive_out_of_band.recipient_id.clone())
-        .unwrap();
-    assert!(res.is_none());
-    assert!(party.check_test_transfer_status_sender(&txid, TransferStatus::WaitingCounterparty));
-
-    // the proxy recipient validates its consignment and posts its ACK to the proxy
+    // the proxy recipient gets its consignment from the proxy
     assert!(rcv_proxy.refresh_all());
-
-    // the sender now polls the proxy ACK: with the out-of-band ACK already recorded, every recipient has
-    // ACKed, so this completes the batch and broadcasts the transfer
-    assert!(party.refresh_all());
-    assert!(party.check_test_transfer_status_sender(&txid, TransferStatus::WaitingConfirmations));
-
-    // both recipient transfers on the sender side are ACKed
-    let acks: Vec<Option<bool>> = party
-        .db_transfers()
-        .into_iter()
-        .filter(|t| {
-            t.recipient_id == Some(receive_proxy.recipient_id.clone())
-                || t.recipient_id == Some(receive_out_of_band.recipient_id.clone())
-        })
-        .map(|t| t.ack)
-        .collect();
-    assert_eq!(acks.len(), 2);
-    assert!(acks.iter().all(|a| *a == Some(true)));
 
     // mine and settle all parties
     mine(false);

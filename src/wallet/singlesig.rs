@@ -1269,10 +1269,10 @@ impl Wallet {
     /// [`send_end`](Wallet::send_end)) as soon as it's ready, without the need for recipients to
     /// ACK the transfer.
     /// If `donation` is false, all recipients will need to ACK the transfer before the transaction
-    /// is broadcast. A batch mixing proxy and out-of-band recipients therefore waits for the
-    /// out-of-band ACKs, which are exchanged manually and recorded via
-    /// [`provide_out_of_band_ack`](Wallet::provide_out_of_band_ack), so it can take much longer
-    /// than one with proxy recipients only.
+    /// is broadcast. Such a transfer cannot mix proxy and out-of-band recipients, as the sender
+    /// proxy would release the signed transaction to the proxy recipients without waiting for the
+    /// out-of-band ACKs: an [`Error::InvalidTransportEndpoints`] is returned if it does. This is a
+    /// temporary limitation, which a future release is expected to lift.
     ///
     /// The `min_confirmations` number determines the minimum number of confirmations needed for
     /// the transaction anchoring the transfer for it to be considered final and move (while
@@ -1422,11 +1422,10 @@ impl Wallet {
     /// after the ACK has been received out-of-band.
     ///
     /// This is the out-of-band counterpart of the proxy ACK flow driven by [`refresh`](Wallet::refresh).
-    /// The batch is broadcast only once *every* recipient has ACKed (via this call for the
-    /// out-of-band ones and via `refresh` for the proxy ones), so a batch may freely mix out-of-band
-    /// and proxy recipients, bearing in mind that such a batch waits for the manual ACKs and can
-    /// take much longer than one with proxy recipients only. Recipients using the JSON-RPC proxy
-    /// are rejected here, keeping the `refresh` flow authoritative for them.
+    /// The batch is broadcast only once *every* recipient has ACKed via this call. A batch waiting
+    /// for ACKs cannot (temporarily, see [`send_begin`](Wallet::send_begin)) mix out-of-band and
+    /// proxy recipients. Recipients using the JSON-RPC proxy are rejected here, keeping the
+    /// `refresh` flow authoritative for them.
     ///
     /// Returns the broadcast [`OperationResult`] (transfer moved to
     /// [`TransferStatus::WaitingConfirmations`]) when this ACK completed the batch, or `None` when

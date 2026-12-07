@@ -7644,6 +7644,23 @@ pub trait WalletOnline: WalletOffline {
         if recipient_map.is_empty() || recipient_map.values().any(|v| v.is_empty()) {
             return Err(Error::InvalidRecipientMap);
         }
+        // the sender proxy releases the signed TX once every recipient registered on it has ACKed,
+        // and the out-of-band recipients are not registered there, so in a batch mixing the two
+        // a proxy recipient could broadcast the TX before the out-of-band ones have ACKed. A
+        // donation waits for no ACK, so it's not affected.
+        // TEMPORARY: mixed batches are refused to allow releasing soon, until the release of the
+        // TX can be made to wait for the out-of-band ACKs as well
+        let uses_out_of_band = |r: &Recipient| r.transport_endpoints.is_empty();
+        if !donation
+            && recipient_map.values().flatten().any(uses_out_of_band)
+            && !recipient_map.values().flatten().all(uses_out_of_band)
+        {
+            return Err(Error::InvalidTransportEndpoints {
+                details: s!(
+                    "proxy and out-of-band recipients cannot be mixed in the same transfer"
+                ),
+            });
+        }
         if let Some(expiration_timestamp) = expiration_timestamp {
             check_operation_expiration(expiration_timestamp)?;
         }
