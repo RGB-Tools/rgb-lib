@@ -2655,22 +2655,25 @@ pub trait WalletOnline: WalletOffline {
     }
 
     /// Decode and (if needed) decrypt the consignment downloaded from a recipient proxy to
-    /// `consignment_path`, returning whether it could be (a malformed payload counts as one that
+    /// `receive_dir`, returning whether it could be (a malformed payload counts as one that
     /// fails decryption or verification).
     fn decrypt_received_consignment(
         &self,
         consignment: &str,
         data: &ProxyReceiveData,
         recipient_seed: &[u8],
-        consignment_path: &Path,
+        receive_dir: &Path,
     ) -> Result<bool, Error> {
+        // prepare the receive directory before storing any payload or metadata, also on retries
+        create_dir_synced(receive_dir)?;
+        let consignment_path = Self::receive_consignment_path_in(receive_dir);
         match self.decrypt_blob_with_shared_key_to_file(
             consignment,
             data.recipient_encryption,
             recipient_seed,
             &data.sender_pubkey,
             &data.consignment_hash,
-            consignment_path,
+            &consignment_path,
         ) {
             Ok(()) => Ok(true),
             Err(e @ Error::IO { .. }) => Err(e),
@@ -2734,7 +2737,7 @@ pub trait WalletOnline: WalletOffline {
             &result.consignment,
             &data,
             &recipient_seed,
-            &self.get_receive_consignment_path(transfer),
+            &self.get_receive_dir(transfer),
         )? {
             let (proxy_url, transfer_id) = (data.proxy_url.clone(), data.transfer_id.clone());
             let mut updated_batch_transfer: DbBatchTransferActMod = batch_transfer.clone().into();
@@ -2964,7 +2967,7 @@ pub trait WalletOnline: WalletOffline {
                         &transfer_id,
                         &result,
                         &recipient_seed,
-                        &Self::receive_consignment_path_in(&receive_dir),
+                        &receive_dir,
                     );
                     // a transfer that can't be saved is discovered again on a later refresh
                     let saved = checked.and_then(|data| {
@@ -3142,7 +3145,7 @@ pub trait WalletOnline: WalletOffline {
     }
 
     /// Check a transfer discovered for a reusable invoice before it gets a local one (see
-    /// [`Self::discover_invoice_transfers`]), decrypting its consignment to `consignment_path`,
+    /// [`Self::discover_invoice_transfers`]), decrypting its consignment into `receive_dir`,
     /// returning its data if it passes.
     ///
     /// Its consignment must be decrypted and verified and pay `first` (the transfer created along
@@ -3162,7 +3165,7 @@ pub trait WalletOnline: WalletOffline {
         transfer_id: &str,
         result: &GetConsignmentResponse,
         recipient_seed: &[u8],
-        consignment_path: &Path,
+        receive_dir: &Path,
     ) -> Result<Option<ProxyReceiveData>, Error> {
         let Ok(data) = self.proxy_receive_data(
             first,
@@ -3177,11 +3180,12 @@ pub trait WalletOnline: WalletOffline {
             &result.consignment,
             &data,
             recipient_seed,
-            consignment_path,
+            receive_dir,
         )? {
             return Ok(None);
         }
-        let consignment = match RgbTransfer::load_file(consignment_path) {
+        let consignment_path = Self::receive_consignment_path_in(receive_dir);
+        let consignment = match RgbTransfer::load_file(&consignment_path) {
             Ok(c) => c,
             Err(e) => {
                 error!(self.logger(), "Failed to load consignment file: {e}");
@@ -4434,6 +4438,7 @@ pub trait WalletOnline: WalletOffline {
 
             // copy the provided consignment to the canonical receive path, so later refresh stages
             // (safe height, confirmations) find it where they expect it
+            create_dir_synced(&self.get_receive_dir(&transfer))?;
             let consignment_path = self.get_receive_consignment_path(&transfer);
             atomic_write_with(&consignment_path, |tmp| {
                 fs::copy(consignment_path_in, tmp)?;
@@ -6349,7 +6354,7 @@ pub trait WalletOnline: WalletOffline {
         let fascia = psbt.rgb_commit().map_err(InternalError::from)?;
         strip_rgb_data(psbt);
         check_psbt_parsable(psbt)?;
-        fs::create_dir_all(&transfer_dir)?;
+        create_dir_synced(&transfer_dir)?;
         write_fascia(&transfer_dir.join(FASCIA_FILE), &fascia)?;
 
         let witness_txid = psbt.get_txid();
@@ -7565,6 +7570,7 @@ pub trait WalletOnline: WalletOffline {
             .to_string();
         let new_transfer_dir = self.get_transfer_dir(&txid);
         fs::rename(transfer_dir, &new_transfer_dir)?;
+        sync_dir(self.get_transfers_dir())?;
 
         // persist the unsigned PSBT
         atomic_write(

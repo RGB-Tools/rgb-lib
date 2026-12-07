@@ -1,5 +1,16 @@
 use super::*;
 
+/// Restore permissions on every exit path, including panics.
+#[cfg(unix)]
+pub(crate) struct RestorePermissions<'a>(pub(crate) &'a Path, pub(crate) fs::Permissions);
+
+#[cfg(unix)]
+impl Drop for RestorePermissions<'_> {
+    fn drop(&mut self) {
+        let _ = fs::set_permissions(self.0, self.1.clone());
+    }
+}
+
 /// A data dir of its own for a test that doesn't call `initialize()`.
 ///
 /// `initialize()` runs `regtest.sh prepare_tests_environment`, which wipes the shared

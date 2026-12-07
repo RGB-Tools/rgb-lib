@@ -955,3 +955,37 @@ fn multisig_zero_allocations_leaves_no_files() {
     let error = MultisigWallet::new(invalid_data, keys).err().unwrap();
     assert_matches!(error, Error::NoMaxAllocationsPerUtxo);
 }
+
+#[cfg(unix)]
+#[test]
+#[parallel]
+fn wallet_creation_syncs_only_direct_parents() {
+    // syncing ancestors would fail where an app can traverse them but cannot read them
+    let data_dir = PrivateDataDir::new();
+    let locked = data_dir.sub_path("locked");
+    let app = locked.join("app");
+    fs::create_dir_all(&app).unwrap();
+    let mut wallet_data = data_dir.wallet_data();
+    wallet_data.data_dir = app.to_string_lossy().into_owned();
+    let keys = generate_keys(BitcoinNetwork::Regtest, WitnessVersion::Taproot);
+    let permissions = fs::metadata(&locked).unwrap().permissions();
+    let _guard = RestorePermissions(&locked, permissions);
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o311)).unwrap();
+    // skip when privileges bypass the permission restriction this test relies on
+    if fs::File::open(&locked).is_ok() {
+        return;
+    }
+    let wallet = Wallet::new(wallet_data.clone(), SinglesigKeys::from_keys(&keys, None)).unwrap();
+    let multisig = MultisigWallet::new(
+        wallet_data,
+        MultisigKeys::new(vec![Cosigner::from_keys(&keys, None)], 1, 1),
+    )
+    .unwrap();
+    assert!(wallet.wallet_dir().join(WALLET_MANIFEST_FILE).is_file());
+    for wallet_dir in [wallet.wallet_dir(), multisig.wallet_dir()] {
+        assert!(wallet_dir.join(ASSETS_DIR).is_dir());
+        assert!(wallet_dir.join(MEDIA_DIR).is_dir());
+        assert!(wallet_dir.join(TRANSFERS_DIR).is_dir());
+    }
+    assert!(multisig.wallet_dir().join(HUB_OPS_DIR).is_dir());
+}

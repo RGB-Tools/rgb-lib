@@ -386,11 +386,7 @@ fn with_restore_dir(
     restore: impl FnOnce(&Path) -> Result<(), Error>,
 ) -> Result<(), Error> {
     let wallet_dir = Path::new(target_dir).join(fingerprint);
-    match fs::create_dir(&wallet_dir) {
-        Ok(()) => {}
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-        Err(e) => return Err(e.into()),
-    }
+    create_dir_synced(&wallet_dir)?;
     // Reuse a directory holding nothing or only wallet.lock, after recovering an incomplete
     // restore if necessary. Never remove wallet.lock: another opener could lock a different inode.
     let _lock = lock_empty_restore_dir(target_dir, fingerprint)?;
@@ -410,6 +406,8 @@ fn with_restore_dir(
             fs::rename(entry.path(), &destination)?;
         }
         staging_dir.close()?;
+        // persist the published names before clearing the incomplete-restore marker
+        sync_dir(&wallet_dir)?;
         Ok(())
     })();
     if result.is_err() {
@@ -418,6 +416,7 @@ fn with_restore_dir(
         let _ = cleanup_incomplete_restore(&wallet_dir);
     } else {
         fs::remove_file(marker)?;
+        sync_dir(&wallet_dir)?;
     }
     result
 }
@@ -1168,15 +1167,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn zip_dir_unreadable_directory() {
-        // Restore permissions on every exit path so TempDir can clean up, including on panics.
-        struct RestorePermissions<'a>(&'a Path, fs::Permissions);
-
-        impl Drop for RestorePermissions<'_> {
-            fn drop(&mut self) {
-                let _ = fs::set_permissions(self.0, self.1.clone());
-            }
-        }
-
         let tempdir = tempfile::tempdir().unwrap();
         let source = tempdir.path().join("source");
         let unreadable = source.join("unreadable");
@@ -1289,5 +1279,53 @@ mod tests {
         // absolute paths are made relative to the output dir
         assert_eq!(fs::read(output.join("absolute")).unwrap(), b"/absolute");
         assert_eq!(fs::read(output.join("safe/file")).unwrap(), b"safe/file");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn restore_publication_sync_failure_leaves_recoverable_marker() {
+        let data_dir = PrivateDataDir::new();
+        let fingerprint = "abcd1234";
+        let wallet_dir = data_dir.sub_path(fingerprint);
+        fs::create_dir(&wallet_dir).unwrap();
+        let permissions = fs::metadata(&wallet_dir).unwrap().permissions();
+        let guard = RestorePermissions(&wallet_dir, permissions.clone());
+        let restricted_permissions = fs::Permissions::from_mode(0o311);
+        fs::set_permissions(&wallet_dir, restricted_permissions.clone()).unwrap();
+        // privileged users can still read directories without read permission
+        if fs::File::open(&wallet_dir).is_ok() {
+            return;
+        }
+        fs::set_permissions(&wallet_dir, permissions).unwrap();
+
+        let result = with_restore_dir(&data_dir.string(), fingerprint, |staging_dir| {
+            let staged_wallet = staging_dir.join(fingerprint);
+            fs::create_dir(&staged_wallet)?;
+            fs::write(staged_wallet.join("published"), b"restore payload")?;
+            // allow publication, but prevent opening the wallet directory for its final sync
+            fs::set_permissions(&wallet_dir, restricted_permissions)?;
+            Ok(())
+        });
+        assert_matches!(result, Err(Error::IO { .. }));
+        assert_eq!(
+            fs::read(wallet_dir.join("published")).unwrap(),
+            b"restore payload"
+        );
+        assert!(wallet_dir.join(core::WALLET_RESTORE_MARKER).is_file());
+
+        drop(guard);
+        with_restore_dir(&data_dir.string(), fingerprint, |staging_dir| {
+            let staged_wallet = staging_dir.join(fingerprint);
+            fs::create_dir(&staged_wallet)?;
+            fs::write(staged_wallet.join("retried"), b"complete restore")?;
+            Ok(())
+        })
+        .unwrap();
+        assert!(!wallet_dir.join("published").exists());
+        assert_eq!(
+            fs::read(wallet_dir.join("retried")).unwrap(),
+            b"complete restore"
+        );
+        assert!(!wallet_dir.join(core::WALLET_RESTORE_MARKER).exists());
     }
 }

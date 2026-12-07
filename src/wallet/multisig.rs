@@ -4,7 +4,7 @@
 
 use super::*;
 
-const HUB_OPS_DIR: &str = "hub_ops";
+pub(crate) const HUB_OPS_DIR: &str = "hub_ops";
 
 // BIP-341 NUMS H point (0250929b74...) with 32-zero chain code, formatted as a BIP-32 xpub.
 // BIP-388 requires every key in a tr() policy to be a derivable @i/** reference, so a
@@ -1097,7 +1097,7 @@ impl MultisigWallet {
         let (wallet_dir, directory_lock) =
             lock_wallet_dir(&wallet_data.data_dir, &fingerprint, true)?;
         let (logger, _logger_guard) = setup_new_wallet(&wallet_data, &wallet_dir)?;
-        fs::create_dir_all(wallet_dir.join(HUB_OPS_DIR))?;
+        create_dir_synced(&wallet_dir.join(HUB_OPS_DIR))?;
 
         // setup rgb-lib DB
         let database = setup_db(&wallet_dir)?;
@@ -1253,7 +1253,7 @@ impl MultisigWallet {
         files: &[FileResponse],
     ) -> Result<(), Error> {
         let transfer_dir = self.get_transfer_dir(txid);
-        fs::create_dir_all(&transfer_dir)?;
+        create_dir_synced(&transfer_dir)?;
         let batch_transfer = InfoBatchTransfer::extract_from_files(files)?;
         let batch_data_str = serde_json::to_string(&batch_transfer).expect("serializable");
         atomic_write(
@@ -1774,6 +1774,7 @@ impl MultisigWallet {
         let asset_id = contract_id.to_string();
         let contract_path = self.get_issue_consignment_path(&asset_id);
         fs::rename(&consignment_file.filepath, &contract_path)?;
+        sync_dir(self.wallet_dir().join(ASSETS_DIR))?;
 
         // handle media files, if any
         let media_files = files
@@ -1806,6 +1807,10 @@ impl MultisigWallet {
             if !media_path.exists() {
                 fs::rename(&media_file.filepath, media_path)?;
             }
+        }
+        // a retry must sync entries left behind by a successful rename followed by a failed sync
+        if !attachment_digests.is_empty() {
+            sync_dir(&media_dir)?;
         }
 
         let asset_data = self.extract_asset_data(
