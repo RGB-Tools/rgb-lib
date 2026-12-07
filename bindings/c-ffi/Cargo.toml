@@ -38,3 +38,6 @@ overflow-checks = true
 default = []
 all = ["camel_case"]
 camel_case = ["rgb-lib/camel_case"]
+
+[patch.crates-io]
+rgb-consensus = { git = "https://github.com/rgb-protocol/rgb-consensus", rev = "09c49d2943019257406269794adc9275937cbfef" }

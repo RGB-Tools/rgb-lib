@@ -3258,8 +3258,7 @@ dependencies = [
 [[package]]
 name = "rgb-consensus"
 version = "0.11.2-rc.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "450f12427716cce58e2b5ecf2b32a5551d9d90d5a670504ae79cd42ce15a26de"
+source = "git+https://github.com/rgb-protocol/rgb-consensus?rev=09c49d2943019257406269794adc9275937cbfef#09c49d2943019257406269794adc9275937cbfef"
 dependencies = [
  "amplify",
  "baid64",

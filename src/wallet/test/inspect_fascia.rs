@@ -246,51 +246,67 @@ fn fail_ignored_commitment() {
         )
         .unwrap();
 
-    // add a P2TR output before the OP_RETURN one, which still carries the commitment, and make
-    // the fascia the one of the resulting transaction
-    let mut psbt = Psbt::from_str(&res.psbt).unwrap();
-    let opret_vout = psbt
-        .unsigned_tx
-        .output
-        .iter()
-        .position(|o| o.script_pubkey.is_op_return())
-        .unwrap();
+    // inspect, with and without a wallet, the PSBT with a P2TR output added at the given index,
+    // along with the fascia of the resulting transaction, whose OP_RETURN output still carries
+    // the commitment
     let p2tr_script = BdkAddress::from_str(&rcv_party.get_address())
         .unwrap()
         .assume_checked()
         .script_pubkey();
     assert!(p2tr_script.is_p2tr());
-    psbt.unsigned_tx.output.insert(
-        opret_vout,
-        TxOut {
-            value: BdkAmount::from_sat(1000),
-            script_pubkey: p2tr_script,
-        },
-    );
-    psbt.outputs.insert(opret_vout, Default::default());
-    let mut fascia = read_fascia(Path::new(&details.fascia_path)).unwrap();
-    fascia.update_witness_tx(psbt.unsigned_tx.clone());
-    let fascia_file = tempfile::NamedTempFile::with_prefix("inspect_fascia::").unwrap();
-    write_fascia(fascia_file.path(), &fascia).unwrap();
-    let fascia_path = fascia_file.path().to_string_lossy().to_string();
+    let inspect_with_p2tr_at = |index: usize| {
+        let mut psbt = Psbt::from_str(&res.psbt).unwrap();
+        psbt.unsigned_tx.output.insert(
+            index,
+            TxOut {
+                value: BdkAmount::from_sat(1000),
+                script_pubkey: p2tr_script.clone(),
+            },
+        );
+        psbt.outputs.insert(index, Default::default());
+        let mut fascia = read_fascia(Path::new(&details.fascia_path)).unwrap();
+        fascia.update_witness_tx(psbt.unsigned_tx.clone());
+        let fascia_file = tempfile::NamedTempFile::with_prefix("inspect_fascia::").unwrap();
+        write_fascia(fascia_file.path(), &fascia).unwrap();
+        let fascia_path = fascia_file.path().to_string_lossy().to_string();
+        let txid = psbt.unsigned_tx.compute_txid().to_string();
+        let with_wallet = party.wallet.inspect_fascia(
+            psbt.to_string(),
+            fascia_path.clone(),
+            Some(details.entropy),
+            MAX_FASCIA_SIZE,
+            MAX_FASCIA_BUNDLES,
+        );
+        let without_wallet = inspect_fascia(
+            psbt.to_string(),
+            fascia_path,
+            Some(details.entropy),
+            MAX_FASCIA_SIZE,
+            MAX_FASCIA_BUNDLES,
+            BitcoinNetwork::Regtest,
+        );
+        (txid, with_wallet, without_wallet)
+    };
+    let outputs = Psbt::from_str(&res.psbt).unwrap().unsigned_tx.output;
+    let opret_vout = outputs
+        .iter()
+        .position(|o| o.script_pubkey.is_op_return())
+        .unwrap();
 
-    let result = party.wallet.inspect_fascia(
-        psbt.to_string(),
-        fascia_path.clone(),
-        Some(details.entropy),
-        MAX_FASCIA_SIZE,
-        MAX_FASCIA_BUNDLES,
-    );
-    assert_matches!(result, Err(Error::RgbInspection { .. }));
-    let result = inspect_fascia(
-        psbt.to_string(),
-        fascia_path,
-        Some(details.entropy),
-        MAX_FASCIA_SIZE,
-        MAX_FASCIA_BUNDLES,
-        BitcoinNetwork::Regtest,
-    );
-    assert_matches!(result, Err(Error::RgbInspection { .. }));
+    // after the OP_RETURN output (last, so that no seal moves), the P2TR one leaves the commitment
+    // in place
+    let (_, with_wallet, without_wallet) = inspect_with_p2tr_at(outputs.len());
+    with_wallet.unwrap();
+    without_wallet.unwrap();
+
+    // before it, the P2TR output is the one consensus takes the commitment from, so the opret
+    // proof doesn't verify
+    let (txid, with_wallet, without_wallet) = inspect_with_p2tr_at(opret_vout);
+    for result in [with_wallet, without_wallet] {
+        assert_matches!(result, Err(Error::RgbInspection { details: d })
+            if d.starts_with(&format!("witness {txid} doesn't commit to "))
+                && d.contains("can only host a tapret1st commitment"));
+    }
 }
 
 /// An input spending another transition of the same bundle is resolved by the bundle itself, so

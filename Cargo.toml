@@ -221,3 +221,6 @@ overflow-checks = true
 [profile.reldebug]
 inherits = "release"
 debug = 1
+
+[patch.crates-io]
+rgb-consensus = { git = "https://github.com/rgb-protocol/rgb-consensus", rev = "09c49d2943019257406269794adc9275937cbfef" }
