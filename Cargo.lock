@@ -3622,6 +3622,10 @@ name = "rgb-lib"
 version = "0.3.0-beta.7"
 dependencies = [
  "amplify",
+ "amplify_apfloat",
+ "amplify_derive",
+ "amplify_num",
+ "amplify_syn",
  "base64 0.23.1",
  "bdk_bitcoind_rpc",
  "bdk_electrum",
