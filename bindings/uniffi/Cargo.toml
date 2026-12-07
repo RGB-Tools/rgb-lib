@@ -25,10 +25,12 @@ rgb-lib = { version = "0.3.0-beta.7", path = "../../", features = [
     "electrum",
     "esplora",
 ] }
-uniffi = { version = "0.32", default-features = false }
+uniffi = { version = "0.33", default-features = false, features = [
+    "macro-scaffolding",
+] }
 
 [build-dependencies]
-uniffi = { version = "0.32", default-features = false, features = [
+uniffi = { version = "0.33", default-features = false, features = [
     "build",
 ] }
 
