@@ -1284,3 +1284,206 @@ pub(crate) fn party_with_replaceable_utxo() -> (SinglesigParty, Outpoint, impl F
     };
     (party, utxo, replace)
 }
+
+/// Build an expired batch whose out-of-band recipient has a key and derived ID, but no proxy.
+#[cfg(any(feature = "electrum", feature = "esplora"))]
+pub(crate) fn expired_out_of_band_batch(
+    txn: &DbTxn,
+    txid: Option<String>,
+    ack: Option<bool>,
+) -> (i32, i32) {
+    let now = now().unix_timestamp();
+    let idx = txn
+        .set_batch_transfer(DbBatchTransferActMod {
+            txid: ActiveValue::Set(txid),
+            status: ActiveValue::Set(TransferStatus::WaitingCounterparty),
+            created_at: ActiveValue::Set(now - 7200),
+            expiration: ActiveValue::Set(Some(now - 3600)),
+            broadcast_deadline: ActiveValue::Set(Some(now - 1800)),
+            min_confirmations: ActiveValue::Set(1),
+            incoming: ActiveValue::Set(false),
+            operation_secret_key: ActiveValue::Set(Some(vec![1; 32])),
+            ..Default::default()
+        })
+        .unwrap();
+    let asset_transfer_idx = txn
+        .set_asset_transfer(DbAssetTransferActMod {
+            batch_transfer_idx: ActiveValue::Set(idx),
+            user_driven: ActiveValue::Set(true),
+            transition_type: ActiveValue::Set(Some(TypeOfTransition::Transfer)),
+            ..Default::default()
+        })
+        .unwrap();
+    txn.set_transfer(DbTransferActMod {
+        asset_transfer_idx: ActiveValue::Set(asset_transfer_idx),
+        recipient_id: ActiveValue::Set(Some(s!("out-of-band"))),
+        ack: ActiveValue::Set(ack),
+        // A public key/derived ID alone must not count as proxy registration.
+        proxy_transfer_id: ActiveValue::Set(Some(s!("out-of-band-id"))),
+        recipient_pubkey: ActiveValue::Set(Some(vec![9; 32])),
+        recipient_encryption: ActiveValue::Set(Encryption::Optional),
+        ..Default::default()
+    })
+    .unwrap();
+    txn.set_reserved_txos(vec![DbReservedTxoActMod {
+        txid: ActiveValue::Set("00".repeat(32)),
+        vout: ActiveValue::Set(0),
+        reserved_for_colored: ActiveValue::Set(Some(idx)),
+        ..Default::default()
+    }])
+    .unwrap();
+    (idx, asset_transfer_idx)
+}
+
+// Real DB and ACK verification, with only the network responses supplied locally.
+#[cfg(feature = "esplora")]
+pub(crate) struct MockOutgoingBatch {
+    pub(crate) wallet: Wallet,
+    pub(crate) indexer: mockito::ServerGuard,
+    pub(crate) proxy: mockito::ServerGuard,
+    pub(crate) idx: i32,
+    pub(crate) txid: String,
+}
+
+#[cfg(feature = "esplora")]
+impl MockOutgoingBatch {
+    pub(crate) fn new(proxy_acks: &[Option<bool>], out_of_band_ack: Option<bool>) -> Self {
+        let dir = PrivateDataDir::new();
+        let mut wallet = dir.wallet(true, None);
+        let mut indexer = mockito::Server::new();
+        let genesis = bitcoin::blockdata::constants::genesis_block(bitcoin::Network::Regtest)
+            .block_hash()
+            .to_string();
+        indexer
+            .mock("GET", "/block-height/0")
+            .with_body(genesis)
+            .create();
+        wallet
+            .go_online(OnlineOptions {
+                indexer_config: IndexerConfig::Esplora { url: indexer.url() },
+                evm_chains: HashMap::new(),
+                ..test_go_online_options(None)
+            })
+            .unwrap();
+        let mut proxy = mockito::Server::new();
+        let tx = BdkTransaction {
+            version: bitcoin::transaction::Version::TWO,
+            lock_time: bitcoin::absolute::LockTime::ZERO,
+            input: vec![bitcoin::TxIn::default()],
+            output: vec![bitcoin::TxOut {
+                value: bitcoin::Amount::from_sat(1000),
+                script_pubkey: bitcoin::ScriptBuf::new(),
+            }],
+        };
+        let txid = tx.compute_txid().to_string();
+        let transfer_dir = wallet.get_transfer_dir(&txid);
+        fs::create_dir_all(&transfer_dir).unwrap();
+        fs::write(
+            transfer_dir.join("signed.tx"),
+            bitcoin::consensus::encode::serialize_hex(&tx),
+        )
+        .unwrap();
+        indexer
+            .mock("GET", format!("/tx/{txid}/status").as_str())
+            .with_body(r#"{"confirmed":false}"#)
+            .create();
+        indexer
+            .mock("GET", format!("/tx/{txid}/raw").as_str())
+            .with_status(404)
+            .create();
+
+        let txn = wallet.database().begin_transaction().unwrap();
+        let now = now().unix_timestamp();
+        let (idx, asset_transfer_idx) =
+            expired_out_of_band_batch(&txn, Some(txid.clone()), out_of_band_ack);
+        let mut acks = HashMap::new();
+        let mut signatures = HashMap::new();
+        for (i, ack) in proxy_acks.iter().enumerate() {
+            let tid = format!("proxy-{i}");
+            let sk = ed25519_from_seed(&[i as u8 + 2; 32]);
+            let hash = "consignment-hash";
+            let transfer_idx = txn
+                .set_transfer(DbTransferActMod {
+                    asset_transfer_idx: ActiveValue::Set(asset_transfer_idx),
+                    recipient_id: ActiveValue::Set(Some(tid.clone())),
+                    proxy_transfer_id: ActiveValue::Set(Some(tid.clone())),
+                    recipient_pubkey: ActiveValue::Set(Some(
+                        sk.verifying_key().to_bytes().to_vec(),
+                    )),
+                    consignment_hash: ActiveValue::Set(Some(hash.to_string())),
+                    invoice_expiration: ActiveValue::Set(Some(now - 600)),
+                    recipient_encryption: ActiveValue::Set(Encryption::Optional),
+                    ..Default::default()
+                })
+                .unwrap();
+            wallet
+                .save_sender_transport_endpoint(
+                    &txn,
+                    transfer_idx,
+                    &format!("{}/json-rpc", proxy.url()),
+                )
+                .unwrap();
+            if let Some(ack) = ack {
+                acks.insert(tid.clone(), *ack);
+                signatures.insert(
+                    tid.clone(),
+                    hex::encode(sign_ed25519(&sk, &Wallet::ack_digest(&tid, *ack, hash))),
+                );
+            }
+        }
+        txn.commit().unwrap();
+        proxy.mock("POST", "/json-rpc")
+            .match_body(mockito::Matcher::PartialJson(serde_json::json!({"method":"ack.get"})))
+            .with_body(serde_json::json!({"jsonrpc":"2.0", "id":null, "result":{"acks":acks, "signatures":signatures}}).to_string())
+            .create();
+        proxy
+            .mock("POST", "/json-rpc")
+            .match_body(mockito::Matcher::PartialJson(
+                serde_json::json!({"method":"ack.clean"}),
+            ))
+            .with_body(r#"{"jsonrpc":"2.0","id":null,"result":true}"#)
+            .create();
+        Self {
+            wallet,
+            indexer,
+            proxy,
+            idx,
+            txid,
+        }
+    }
+
+    pub(crate) fn set_unexpired(&self) {
+        let txn = self.wallet.database().begin_transaction().unwrap();
+        let mut bt: DbBatchTransferActMod = txn.iter_batch_transfers().unwrap().remove(0).into();
+        let future = now().unix_timestamp() + 86400;
+        bt.expiration = ActiveValue::Set(Some(future));
+        bt.broadcast_deadline = ActiveValue::Set(Some(future + 3600));
+        txn.update_batch_transfer(&mut bt).unwrap();
+        for transfer in txn.get_batch_transfer_transfers(self.idx).unwrap() {
+            let mut t: DbTransferActMod = transfer.into();
+            t.invoice_expiration = ActiveValue::Set(Some(future + 7200));
+            txn.update_transfer(&mut t).unwrap();
+        }
+        txn.commit().unwrap();
+    }
+
+    pub(crate) fn assert_pending(&mut self) {
+        let txn = self.wallet.database().begin_transaction().unwrap();
+        let explicit = self
+            .wallet
+            .fail_transfers_impl(&txn, Some(self.idx), false, true)
+            .unwrap();
+        assert!(explicit.cannot_fail);
+        let outcome = self
+            .wallet
+            .fail_transfers_impl(&txn, None, false, true)
+            .unwrap();
+        assert!(!outcome.transfers_changed);
+        assert_eq!(txn.iter_reserved_txos().unwrap().len(), 1);
+        assert_eq!(
+            txn.iter_batch_transfers().unwrap()[0].status,
+            TransferStatus::WaitingCounterparty
+        );
+        txn.commit().unwrap();
+    }
+}

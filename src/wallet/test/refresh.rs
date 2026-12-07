@@ -1188,3 +1188,70 @@ fn blinded_utxo_replaced() {
             .is_empty()
     );
 }
+
+#[cfg(feature = "esplora")]
+#[test]
+#[parallel]
+fn indexer_outage_preserves_proxy_acks() {
+    for expired in [false, true] {
+        for acks in [[Some(true), None], [Some(true), Some(true)]] {
+            let mut batch = MockOutgoingBatch::new(&acks, None);
+            if !expired {
+                batch.set_unexpired();
+            }
+            batch.indexer.reset();
+            let chain_check = batch
+                .indexer
+                .mock("GET", format!("/tx/{}/status", batch.txid).as_str())
+                .with_status(502)
+                // Refresh checks the chain only after release or expiration.
+                .expect(if expired || acks.iter().all(Option::is_some) {
+                    1
+                } else {
+                    0
+                })
+                .create();
+            let no_broadcast = batch.indexer.mock("POST", "/tx").expect(0).create();
+            let online = Online {
+                id: batch.wallet.online_data().as_ref().unwrap().id,
+            };
+            let refreshed = batch
+                .wallet
+                .refresh(
+                    online,
+                    None,
+                    vec![RefreshFilter {
+                        status: RefreshTransferStatus::WaitingCounterparty,
+                        incoming: false,
+                    }],
+                    true,
+                )
+                .unwrap();
+            assert!(refreshed[&batch.idx].failure.is_none());
+            // Reopen the transaction to verify the proxy ACKs survived refresh's savepoint.
+            let txn = batch.wallet.database().begin_transaction().unwrap();
+            let transfers = txn.get_batch_transfer_transfers(batch.idx).unwrap();
+            for (i, ack) in acks.iter().enumerate() {
+                let transfer = transfers
+                    .iter()
+                    .find(|t| t.recipient_id.as_deref() == Some(&format!("proxy-{i}")))
+                    .unwrap();
+                assert_eq!(transfer.ack, *ack);
+                assert_eq!(transfer.ack_signature.is_some(), ack.is_some());
+            }
+            let manual = transfers
+                .iter()
+                .find(|t| t.recipient_id.as_deref() == Some("out-of-band"))
+                .unwrap();
+            assert_eq!(manual.ack, None);
+            assert_eq!(txn.iter_reserved_txos().unwrap().len(), 1);
+            assert_eq!(
+                txn.iter_batch_transfers().unwrap()[0].status,
+                TransferStatus::WaitingCounterparty
+            );
+            txn.commit().unwrap();
+            chain_check.assert();
+            no_broadcast.assert();
+        }
+    }
+}

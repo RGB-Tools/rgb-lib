@@ -710,7 +710,7 @@ mod delete_transfers;
 mod drain_to;
 #[cfg(feature = "electrum")]
 mod export_contract;
-#[cfg(feature = "electrum")]
+#[cfg(any(feature = "electrum", feature = "esplora"))]
 mod fail_transfers;
 #[cfg(feature = "electrum")]
 mod fill_spv_proofs;
@@ -766,7 +766,7 @@ mod mint;
 #[cfg(feature = "electrum")]
 mod multisig;
 mod new;
-#[cfg(feature = "electrum")]
+#[cfg(any(feature = "electrum", feature = "esplora"))]
 mod refresh;
 #[cfg(feature = "electrum")]
 mod rust_only;

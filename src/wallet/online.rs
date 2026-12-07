@@ -1086,15 +1086,25 @@ pub trait WalletOnline: WalletOffline {
                 );
                 return Ok(TryFailBatchTransferOutcome::Denied);
             }
-            // a transfer that keeps failing to refresh (e.g. its ACK can't be posted or
-            // retrieved) would otherwise never be failed; once expired its TX should no longer
-            // be broadcast by the sender, so it's safe to fail it, while before that the
-            // error could be transient and the transfer could still complete
+            // A transfer that keeps failing to refresh would otherwise never be failed.
+            // For an outgoing proxy operation, expiration alone cannot rule out release:
+            // apply the broadcast deadline policy used for an unknown/untrusted operation.
             Err(e) if expired => {
-                warn!(
-                    self.logger(),
-                    "Failing expired transfer that failed to refresh: {e}"
-                );
+                warn!(self.logger(), "Expired transfer failed to refresh: {e}");
+                if !batch_transfer.incoming
+                    && batch_transfer.status == TransferStatus::WaitingCounterparty
+                    && !self
+                        .sender_proxy_transfers(
+                            txn,
+                            &txn.get_batch_transfer_transfers(batch_transfer.idx)?,
+                        )?
+                        .is_empty()
+                    && !broadcast_deadline_passed_beyond_skew_margin(batch_transfer)
+                {
+                    // A failed ACK lookup says nothing about release. As for an unknown or
+                    // untrusted operation, retain reservations until the broadcast deadline.
+                    return Ok(TryFailBatchTransferOutcome::Denied);
+                }
                 Ok(None)
             }
             Err(e) => Err(e),
@@ -1116,30 +1126,27 @@ pub trait WalletOnline: WalletOffline {
         if batch_transfer.incoming && self.is_mint(batch_transfer, db_data)? {
             return Ok(TryFailBatchTransferOutcome::Denied);
         }
-        // the status didn't change: before failing an outgoing transfer make sure its TX is not
-        // on-chain already (a recipient holding the TX may have broadcast it), in which case the
-        // transfer progresses instead
-        if !batch_transfer.incoming
-            && batch_transfer.status == TransferStatus::WaitingCounterparty
-            && self
-                .complete_batch_if_tx_on_chain(txn, batch_transfer)?
-                .is_some()
-        {
-            return Ok(TryFailBatchTransferOutcome::Refreshed);
-        }
-        // an outgoing transfer every recipient ACKed has had its TX released: if it's still waiting
-        // for the counterparty (e.g. its TX is not broadcast as an invoice has expired) it can only
-        // be failed after spending one of the TX inputs (v1.0-changes-spec.md 6.1), which is not
-        // supported, or once one of them has been spent by another confirmed transaction, which the
-        // refresh above detects
+        // The status didn't change: before failing any outgoing transfer, check whether a
+        // recipient holding the TX has broadcast it, including one using out-of-band exchange.
         if !batch_transfer.incoming && batch_transfer.status == TransferStatus::WaitingCounterparty
         {
-            // read from the DB, as the refresh above may have just stored the ACKs
+            if self
+                .complete_batch_if_tx_on_chain(txn, batch_transfer)?
+                .is_some()
+            {
+                return Ok(TryFailBatchTransferOutcome::Refreshed);
+            }
+            // Read from the DB, as the refresh above may have just stored the ACKs. Known
+            // release cannot expire safely; only a confirmed conflicting spend, detected by
+            // refresh above, proves it cannot confirm (v1.0-changes-spec.md 6.1).
             let transfers = txn.get_batch_transfer_transfers(batch_transfer.idx)?;
-            if !transfers.is_empty() && transfers.iter().all(|t| t.ack == Some(true)) {
+            let proxy_transfers = self.sender_proxy_transfers(txn, &transfers)?;
+            if Self::sender_proxy_released_tx(&proxy_transfers)
+                || (!transfers.is_empty() && transfers.iter().all(|t| t.ack == Some(true)))
+            {
                 info!(
                     self.logger(),
-                    "Every recipient ACKed the transfer, fail denied"
+                    "Recipients accepted the transfer, fail denied"
                 );
                 return Ok(TryFailBatchTransferOutcome::Denied);
             }
@@ -1326,7 +1333,7 @@ pub trait WalletOnline: WalletOffline {
                         continue;
                     }
                 }
-                // expired transfers: the proxy operation has lapsed, no need to revoke released TXs
+                // Expired transfers still follow the release/deadline guards above.
                 if !matches!(
                     self.try_fail_batch_transfer(txn, batch_transfer, &db_data, false)?,
                     TryFailBatchTransferOutcome::Denied
@@ -4588,6 +4595,13 @@ pub trait WalletOnline: WalletOffline {
     ) -> Result<Option<DbBatchTransfer>, Error> {
         debug!(self.logger(), "Waiting ACK...");
 
+        // Verified ACKs already saved establish release even if the proxy later loses the
+        // operation or becomes unavailable. Out-of-band acceptance may still be pending.
+        let transfers = txn.get_batch_transfer_transfers(batch_transfer.idx)?;
+        if Self::sender_proxy_released_tx(&self.sender_proxy_transfers(txn, &transfers)?) {
+            return self.try_complete_batch(txn, batch_transfer, &transfers);
+        }
+
         let mut batch_transfer_data =
             batch_transfer.get_transfers(&db_data.asset_transfers, &db_data.transfers)?;
 
@@ -4750,6 +4764,35 @@ pub trait WalletOnline: WalletOffline {
         self.try_complete_batch(txn, batch_transfer, &batch_transfer_transfers)
     }
 
+    /// The recipients registered on the sender proxy; out-of-band recipients have no such
+    /// endpoint, even when they supply a public key or have a derived transfer ID.
+    fn sender_proxy_transfers<'a>(
+        &self,
+        txn: &DbTxn,
+        transfers: &'a [DbTransfer],
+    ) -> Result<Vec<&'a DbTransfer>, Error> {
+        let mut registered = vec![];
+        for transfer in transfers {
+            if txn
+                .get_transfer_transport_endpoints_data(transfer.idx)?
+                .iter()
+                .any(|(tte, _)| tte.kind == TransportEndpointKind::SenderProxy)
+            {
+                registered.push(transfer);
+            }
+        }
+        Ok(registered)
+    }
+
+    fn sender_proxy_released_tx(transfers: &[&DbTransfer]) -> bool {
+        // wait_ack verifies signatures before saving them. A partial response, a signed NACK,
+        // or an empty proxy subset does not establish release.
+        !transfers.is_empty()
+            && transfers
+                .iter()
+                .all(|t| t.ack == Some(true) && t.ack_signature.is_some())
+    }
+
     fn try_complete_batch(
         &mut self,
         txn: &DbTxn,
@@ -4767,35 +4810,44 @@ pub trait WalletOnline: WalletOffline {
                     })?,
             ));
         }
-        if !transfers.iter().all(|t| t.ack == Some(true)) {
-            return Ok(None);
-        }
-
-        // every recipient has ACKed: broadcast the transaction if transfer hasn't expired
-
-        // don't broadcast a transfer that has expired: past its expiration the recipient is allowed
-        // to fail it, so broadcasting now could complete a transfer the recipient has already given
-        // up on. When every ACK came (signed) from the sender proxy, the proxy released the TX to
-        // the recipients, so the transfer cannot simply be failed anymore: the TX is broadcast
-        // while no invoice has expired, while past that a recipient that didn't obtain the TX
-        // (v1.0-changes-spec.md 6.3) may have failed the transfer, so the transfer only progresses
-        // if the TX is found on-chain and can otherwise only be failed after spending one of its
-        // inputs (v1.0-changes-spec.md 6.1)
-        let released = transfers.iter().all(|t| t.ack_signature.is_some());
+        let proxy_transfers = self.sender_proxy_transfers(txn, transfers)?;
+        let released = Self::sender_proxy_released_tx(&proxy_transfers);
+        let all_acked = transfers.iter().all(|t| t.ack == Some(true));
         let now = now().unix_timestamp();
-        if !released && batch_transfer.is_expired(now) {
-            debug!(
-                self.logger(),
-                "Transfer expired before broadcast, failing it instead of broadcasting"
-            );
-            return Ok(Some(self.fail_batch_transfer(txn, batch_transfer)?));
-        }
-        if released && Self::any_invoice_expired(transfers, now) {
-            if let Some(updated) = self.complete_batch_if_tx_on_chain(txn, batch_transfer)? {
-                return Ok(Some(updated));
+        let invoice_expired = Self::any_invoice_expired(transfers, now);
+
+        // After release a recipient may already have broadcast, including while out-of-band
+        // acceptance is still pending. Also check before expiration can fail the batch.
+        // All-out-of-band expiration needs no indexer; an indexer error must keep the batch
+        // pending so that ACKs recorded in this transaction can still be saved.
+        if !proxy_transfers.is_empty()
+            && (released || batch_transfer.is_expired(now) || invoice_expired)
+            && let Some(txid) = &batch_transfer.txid
+        {
+            // Only tolerate lookup errors; settlement errors must roll back this transaction.
+            match self.indexer().get_tx_confirmations(txid) {
+                Ok(Some(_)) => {
+                    info!(
+                        self.logger(),
+                        "TX of a transfer waiting for the counterparty found on-chain"
+                    );
+                    return Ok(Some(self.broadcast_batch(txn, batch_transfer)?));
+                }
+                Ok(None) => {}
+                Err(e @ Error::Indexer { .. }) => {
+                    warn!(
+                        self.logger(),
+                        "Could not check whether the batch TX is on-chain; keeping it pending: {e}"
+                    );
+                    return Ok(None);
+                }
+                Err(e) => return Err(e),
             }
-            // the TX can never confirm once one of its inputs has been spent by another confirmed
-            // transaction, which is the only way such an operation can fail
+        }
+        if released && (!all_acked || invoice_expired) {
+            // Release prevents failure even past the deadline. Only a confirmed conflicting
+            // spend proves the TX cannot confirm. Do not broadcast while acceptance is pending
+            // or an invoice has expired.
             if self.tx_inputs_spent_elsewhere(batch_transfer)? {
                 info!(
                     self.logger(),
@@ -4803,11 +4855,34 @@ pub trait WalletOnline: WalletOffline {
                 );
                 return Ok(Some(self.fail_batch_transfer(txn, batch_transfer)?));
             }
-            warn!(
-                self.logger(),
-                "Every recipient ACKed but an invoice has expired: not broadcasting the TX"
-            );
+            if invoice_expired {
+                warn!(
+                    self.logger(),
+                    "TX released but an invoice has expired: not broadcasting the TX; waiting for on-chain recovery or a confirmed conflicting spend"
+                );
+            }
             return Ok(None);
+        }
+        if !all_acked {
+            return Ok(None);
+        }
+
+        // every recipient has ACKed: broadcast the transaction if transfer hasn't expired
+
+        // don't broadcast a transfer that has expired: past its expiration the recipient is allowed
+        // to fail it, so broadcasting now could complete a transfer the recipient has already given
+        // up on. When every proxy recipient positively ACKed, the proxy released the TX to
+        // the recipients, so the transfer cannot simply be failed anymore: the TX is broadcast
+        // while no invoice has expired, while past that a recipient that didn't obtain the TX
+        // (v1.0-changes-spec.md 6.3) may have failed the transfer, so the transfer only progresses
+        // if the TX is found on-chain and can otherwise only be failed after spending one of its
+        // inputs (v1.0-changes-spec.md 6.1)
+        if !released && batch_transfer.is_expired(now) {
+            debug!(
+                self.logger(),
+                "Transfer expired before broadcast, failing it instead of broadcasting"
+            );
+            return Ok(Some(self.fail_batch_transfer(txn, batch_transfer)?));
         }
         match self.set_hub_accept_status(batch_transfer.idx)? {
             Some(true) => {}

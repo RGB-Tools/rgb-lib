@@ -1222,3 +1222,153 @@ fn blind_receive_waits_for_retention_grace() {
         )
     );
 }
+
+#[cfg(feature = "esplora")]
+#[test]
+#[parallel]
+fn all_out_of_band_failure_checks_chain() {
+    for explicit in [false, true] {
+        for indexer_error in [false, true] {
+            let mut batch = MockOutgoingBatch::new(&[], None);
+            batch.indexer.reset();
+            let chain_check = batch
+                .indexer
+                .mock("GET", format!("/tx/{}/status", batch.txid).as_str())
+                // A non-retryable error keeps this assertion to one chain lookup.
+                .with_status(if indexer_error { 502 } else { 200 })
+                .with_body(r#"{"confirmed":false}"#)
+                .expect(1)
+                .create();
+            let missing_tx = batch
+                .indexer
+                .mock("GET", format!("/tx/{}/raw", batch.txid).as_str())
+                .with_status(404)
+                .expect(if indexer_error { 0 } else { 1 })
+                .create();
+            let txn = batch.wallet.database().begin_transaction().unwrap();
+            let outcome =
+                batch
+                    .wallet
+                    .fail_transfers_impl(&txn, explicit.then_some(batch.idx), false, true);
+            if indexer_error {
+                assert!(outcome.is_err());
+                assert_eq!(txn.iter_reserved_txos().unwrap().len(), 1);
+                assert_eq!(
+                    txn.iter_batch_transfers().unwrap()[0].status,
+                    TransferStatus::WaitingCounterparty
+                );
+            } else {
+                let outcome = outcome.unwrap();
+                assert!(outcome.transfers_changed);
+                assert!(!outcome.cannot_fail);
+                assert!(txn.iter_reserved_txos().unwrap().is_empty());
+                assert_eq!(
+                    txn.iter_batch_transfers().unwrap()[0].status,
+                    TransferStatus::Failed
+                );
+            }
+            chain_check.assert();
+            missing_tx.assert();
+            txn.commit().unwrap();
+        }
+    }
+}
+
+#[cfg(feature = "esplora")]
+#[test]
+#[parallel]
+fn partial_proxy_acks_and_signed_nack_do_not_establish_release() {
+    for acks in [[Some(true), None], [Some(true), Some(false)]] {
+        for deliberate in [true, false] {
+            let mut batch = MockOutgoingBatch::new(&acks, None);
+            let txn = batch.wallet.database().begin_transaction().unwrap();
+            let data = txn.get_db_data(false).unwrap();
+            let bt = &data.batch_transfers[0];
+            assert!(matches!(
+                batch
+                    .wallet
+                    .try_fail_batch_transfer(&txn, bt, &data, deliberate)
+                    .unwrap(),
+                TryFailBatchTransferOutcome::Failed
+            ));
+            assert!(txn.iter_reserved_txos().unwrap().is_empty());
+            txn.commit().unwrap();
+        }
+    }
+}
+
+#[cfg(feature = "esplora")]
+#[test]
+#[parallel]
+fn indexer_error_keeps_mixed_batch_reserved() {
+    for acks in [[Some(true), Some(true)], [Some(true), None]] {
+        let mut batch = MockOutgoingBatch::new(&acks, Some(true));
+        batch.indexer.reset();
+        batch
+            .indexer
+            .mock("GET", format!("/tx/{}/status", batch.txid).as_str())
+            .with_status(503)
+            .create();
+        let txn = batch.wallet.database().begin_transaction().unwrap();
+        let data = txn.get_db_data(false).unwrap();
+        assert!(
+            batch
+                .wallet
+                .try_fail_batch_transfer(&txn, &data.batch_transfers[0], &data, true)
+                .is_err()
+        );
+        assert!(
+            batch
+                .wallet
+                .fail_transfers_impl(&txn, None, false, true)
+                .is_err()
+        );
+        assert_eq!(txn.iter_reserved_txos().unwrap().len(), 1);
+        assert_eq!(
+            txn.iter_batch_transfers().unwrap()[0].status,
+            TransferStatus::WaitingCounterparty
+        );
+        txn.commit().unwrap();
+    }
+}
+
+#[cfg(feature = "esplora")]
+#[test]
+#[parallel]
+fn unavailable_or_untrusted_proxy_waits_for_broadcast_deadline() {
+    for response in [
+        s!("not JSON"),
+        s!(r#"{"jsonrpc":"2.0","id":null,"error":{"code":-104,"message":"lost operation"}}"#),
+        serde_json::json!({"jsonrpc":"2.0","id":null,"result":{
+            "acks":{"proxy-0":true},"signatures":{"proxy-0":"00".repeat(64)}
+        }})
+        .to_string(),
+    ] {
+        let mut batch = MockOutgoingBatch::new(&[None], None);
+        batch.proxy.reset();
+        batch
+            .proxy
+            .mock("POST", "/json-rpc")
+            .with_body(response)
+            .create();
+        let txn = batch.wallet.database().begin_transaction().unwrap();
+        let bt = txn.iter_batch_transfers().unwrap().remove(0);
+        let mut updated: DbBatchTransferActMod = bt.into();
+        updated.broadcast_deadline = ActiveValue::Set(Some(now().unix_timestamp() + 3600));
+        txn.update_batch_transfer(&mut updated).unwrap();
+        txn.commit().unwrap();
+        batch.assert_pending();
+        let txn = batch.wallet.database().begin_transaction().unwrap();
+        updated.broadcast_deadline = ActiveValue::Set(Some(now().unix_timestamp() - 1800));
+        txn.update_batch_transfer(&mut updated).unwrap();
+        assert!(
+            batch
+                .wallet
+                .fail_transfers_impl(&txn, None, false, true)
+                .unwrap()
+                .transfers_changed
+        );
+        assert!(txn.iter_reserved_txos().unwrap().is_empty());
+        txn.commit().unwrap();
+    }
+}

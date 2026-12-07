@@ -14420,3 +14420,369 @@ fn send_post_error_donation_refused_but_stored() {
     assert_eq!(party.get_asset_balance(&asset.asset_id).settled, change);
     assert_eq!(rcv_party.get_asset_balance(&asset.asset_id).settled, amount);
 }
+
+#[cfg(any(feature = "electrum", feature = "esplora"))]
+#[test]
+#[parallel]
+fn all_out_of_band_ack_after_expiration_fails_batch() {
+    let dir = PrivateDataDir::new();
+    let mut wallet = dir.wallet(true, None);
+    let txn = wallet.database().begin_transaction().unwrap();
+    let (idx, _) = expired_out_of_band_batch(&txn, Some("11".repeat(32)), Some(true));
+    let batch = txn
+        .iter_batch_transfers()
+        .unwrap()
+        .into_iter()
+        .find(|b| b.idx == idx)
+        .unwrap();
+    let transfers = txn.get_batch_transfer_transfers(idx).unwrap();
+    let completed = wallet
+        .try_complete_batch(&txn, &batch, &transfers)
+        .unwrap()
+        .unwrap();
+    assert_eq!(completed.status, TransferStatus::Failed);
+    assert!(txn.iter_reserved_txos().unwrap().is_empty());
+    txn.commit().unwrap();
+}
+
+#[cfg(any(feature = "electrum", feature = "esplora"))]
+#[test]
+#[parallel]
+fn release_requires_all_registered_proxy_recipients() {
+    let dir = PrivateDataDir::new();
+    let wallet = dir.wallet(true, None);
+    let txn = wallet.database().begin_transaction().unwrap();
+    let (idx, asset_transfer_idx) = expired_out_of_band_batch(&txn, None, Some(true));
+    let manual = txn.get_batch_transfer_transfers(idx).unwrap();
+    let registered = wallet.sender_proxy_transfers(&txn, &manual).unwrap();
+    assert!(registered.is_empty());
+    assert!(!Wallet::sender_proxy_released_tx(&registered));
+    for recipient in ["proxy-a", "proxy-b"] {
+        let transfer_idx = txn
+            .set_transfer(DbTransferActMod {
+                asset_transfer_idx: ActiveValue::Set(asset_transfer_idx),
+                recipient_id: ActiveValue::Set(Some(recipient.to_string())),
+                ack: ActiveValue::Set(Some(true)),
+                // These represent verified ACKs persisted by wait_ack. The network tests
+                // exercise signature verification itself.
+                ack_signature: ActiveValue::Set(Some(vec![1; 64])),
+                recipient_encryption: ActiveValue::Set(Encryption::Optional),
+                ..Default::default()
+            })
+            .unwrap();
+        wallet
+            .save_sender_transport_endpoint(&txn, transfer_idx, "http://127.0.0.1:1")
+            .unwrap();
+    }
+    let transfers = txn.get_batch_transfer_transfers(idx).unwrap();
+    let mut registered: Vec<DbTransfer> = wallet
+        .sender_proxy_transfers(&txn, &transfers)
+        .unwrap()
+        .into_iter()
+        .cloned()
+        .collect();
+    assert_eq!(registered.len(), 2);
+    assert!(Wallet::sender_proxy_released_tx(
+        &registered.iter().collect::<Vec<_>>()
+    ));
+    registered[1].ack = None;
+    registered[1].ack_signature = None;
+    assert!(!Wallet::sender_proxy_released_tx(
+        &registered.iter().collect::<Vec<_>>()
+    ));
+    registered[1].ack = Some(true);
+    assert!(!Wallet::sender_proxy_released_tx(
+        &registered.iter().collect::<Vec<_>>()
+    ));
+    registered[1].ack = Some(false);
+    registered[1].ack_signature = Some(vec![1; 64]);
+    assert!(!Wallet::sender_proxy_released_tx(
+        &registered.iter().collect::<Vec<_>>()
+    ));
+    txn.commit().unwrap();
+}
+
+/// A proxy recipient can obtain the signed TX while an out-of-band recipient's ACK is still
+/// pending. Expiration must retain the inputs and allow later recovery of the RGB change.
+#[cfg(feature = "electrum")]
+#[test]
+#[parallel]
+fn released_mixed_batch_recovers_after_late_broadcast() {
+    initialize();
+    for out_of_band_ack in [false, true] {
+        let mut sender = get_funded_party!();
+        let mut proxy_recipient = get_funded_party!();
+        let mut manual_recipient = get_funded_party!();
+        let asset = sender.issue_asset_nia(None);
+        let proxy_receive = proxy_recipient.blind_receive();
+        let manual_receive = manual_recipient
+            .wallet
+            .blind_receive(
+                Some(manual_recipient.online),
+                None,
+                Assignment::Any,
+                ReceiveAmountPolicy::Whatever,
+                default_rcv_expiration(),
+                vec![],
+                MIN_CONFIRMATIONS,
+                None,
+                None,
+            )
+            .unwrap();
+        let amount = 66;
+        let result = sender.send(
+            HashMap::from([(
+                asset.asset_id.clone(),
+                vec![
+                    Recipient {
+                        assignment: Assignment::Fungible(amount),
+                        recipient_id: proxy_receive.recipient_id.clone(),
+                        public_key: Some(proxy_receive.public_key.clone()),
+                        expiration_timestamp: Some(proxy_receive.expiration_timestamp),
+                        encryption: Encryption::Optional,
+                        witness_data: None,
+                        transport_endpoints: TRANSPORT_ENDPOINTS.clone(),
+                    },
+                    Recipient {
+                        assignment: Assignment::Fungible(amount),
+                        recipient_id: manual_receive.recipient_id.clone(),
+                        public_key: Some(manual_receive.public_key.clone()),
+                        expiration_timestamp: Some(manual_receive.expiration_timestamp),
+                        encryption: Encryption::Optional,
+                        witness_data: None,
+                        transport_endpoints: vec![],
+                    },
+                ],
+            )]),
+            FEE_RATE,
+            None,
+        );
+        if out_of_band_ack {
+            assert!(
+                sender
+                    .wallet
+                    .provide_out_of_band_ack(sender.online, manual_receive.recipient_id.clone())
+                    .unwrap()
+                    .is_none()
+            );
+        }
+
+        // Post the same signed ACK as the recipient would, retaining the released TX instead
+        // of immediately broadcasting it in the recipient's refresh.
+        let (transfers, _, _) = sender.get_test_transfers_sender(&result.txid);
+        let transfer = transfers[&asset.asset_id]
+            .iter()
+            .find(|t| t.recipient_id.as_ref() == Some(&proxy_receive.recipient_id))
+            .unwrap();
+        let recipient_transfer =
+            proxy_recipient.get_test_transfer_recipient(&proxy_receive.recipient_id);
+        let (_, receive_batch) = proxy_recipient.get_test_transfer_related(&recipient_transfer);
+        let seed: [u8; 32] = receive_batch
+            .operation_secret_key
+            .unwrap()
+            .try_into()
+            .unwrap();
+        let transfer_id = transfer.proxy_transfer_id.as_ref().unwrap();
+        let digest = Wallet::ack_digest(
+            transfer_id,
+            true,
+            transfer.consignment_hash.as_ref().unwrap(),
+        );
+        let signature = hex::encode(sign_ed25519(&ed25519_from_seed(&seed), &digest));
+        let response = get_proxy_client(None)
+            .post_ack(transfer_id, true, &signature)
+            .unwrap();
+        assert!(response.error.is_none());
+        assert!(response.result.unwrap().signed_tx.is_some());
+        assert!(
+            sender
+                .wallet
+                .indexer()
+                .get_tx_confirmations(&result.txid)
+                .unwrap()
+                .is_none()
+        );
+        let reservations = sender.db_reserved_txos();
+        assert!(!reservations.is_empty());
+
+        // Simulate the sender returning after both operation and invoice deadlines. The proxy
+        // already released the TX, so even the broadcast deadline cannot make failure safe.
+        let txn = sender.wallet.database().begin_transaction().unwrap();
+        let now = now().unix_timestamp();
+        let mut batch: DbBatchTransferActMod = txn
+            .iter_batch_transfers()
+            .unwrap()
+            .into_iter()
+            .find(|b| b.idx == result.batch_transfer_idx)
+            .unwrap()
+            .into();
+        batch.expiration = ActiveValue::Set(Some(now - 3600));
+        batch.broadcast_deadline = ActiveValue::Set(Some(now - 1800));
+        txn.update_batch_transfer(&mut batch).unwrap();
+        for transfer in txn
+            .get_batch_transfer_transfers(result.batch_transfer_idx)
+            .unwrap()
+        {
+            let mut updated: DbTransferActMod = transfer.into();
+            updated.invoice_expiration = ActiveValue::Set(Some(now - 600));
+            txn.update_transfer(&mut updated).unwrap();
+        }
+        txn.commit().unwrap();
+
+        assert_matches!(
+            sender.fail_transfers(Some(result.batch_transfer_idx), false, false),
+            Err(Error::CannotFailBatchTransfer)
+        );
+        assert!(!sender.fail_transfers_all());
+        assert!(
+            sender.check_test_transfer_status_sender(
+                &result.txid,
+                TransferStatus::WaitingCounterparty
+            )
+        );
+        assert_eq!(sender.db_reserved_txos(), reservations);
+        assert!(
+            sender
+                .wallet
+                .indexer()
+                .get_tx_confirmations(&result.txid)
+                .unwrap()
+                .is_none()
+        );
+
+        // An external holder broadcasts later. Refresh must import the sender's fascia and
+        // change even when the out-of-band ACK is missing.
+        let signed_tx = sender
+            .wallet
+            .get_signed_tx(&sender.wallet.get_transfer_dir(&result.txid))
+            .unwrap();
+        sender.wallet.indexer().broadcast(&signed_tx).unwrap();
+        mine(false);
+        sender.wait_for_transfer_status_sender(None, &result.txid, TransferStatus::Settled);
+        assert!(sender.db_reserved_txos().is_empty());
+        assert_eq!(
+            sender.get_asset_balance(&asset.asset_id),
+            Balance {
+                settled: AMOUNT - 2 * amount,
+                future: AMOUNT - 2 * amount,
+                spendable: AMOUNT - 2 * amount,
+            }
+        );
+        // Spending the recovered change also checks that the RGB stock consumed the fascia.
+        let next = proxy_recipient.blind_receive();
+        let next_send = sender.send(
+            HashMap::from([(
+                asset.asset_id.clone(),
+                vec![Recipient {
+                    assignment: Assignment::Fungible(1),
+                    recipient_id: next.recipient_id,
+                    public_key: Some(next.public_key),
+                    expiration_timestamp: Some(next.expiration_timestamp),
+                    encryption: Encryption::Optional,
+                    witness_data: None,
+                    transport_endpoints: TRANSPORT_ENDPOINTS.clone(),
+                }],
+            )]),
+            FEE_RATE,
+            None,
+        );
+        assert!(!next_send.txid.is_empty());
+    }
+}
+
+#[cfg(feature = "esplora")]
+#[test]
+#[parallel]
+fn released_with_missing_or_unsigned_out_of_band_ack() {
+    for ack in [None, Some(true)] {
+        let mut batch = MockOutgoingBatch::new(&[Some(true), Some(true)], ack);
+        batch.assert_pending();
+        // Even after the deadline, a lost/unavailable proxy cannot erase known release.
+        batch.proxy.reset();
+        batch.assert_pending();
+        let txn = batch.wallet.database().begin_transaction().unwrap();
+        assert!(
+            batch
+                .wallet
+                .provide_out_of_band_ack_impl(&txn, s!("out-of-band"))
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(txn.iter_reserved_txos().unwrap().len(), 1);
+        txn.commit().unwrap();
+    }
+}
+
+#[cfg(feature = "esplora")]
+#[test]
+#[parallel]
+fn proxy_acceptance_does_not_broadcast_before_out_of_band_acceptance() {
+    let mut batch = MockOutgoingBatch::new(&[Some(true)], None);
+    batch.set_unexpired();
+    let no_broadcast = batch.indexer.mock("POST", "/tx").expect(0).create();
+    batch.assert_pending();
+    no_broadcast.assert();
+}
+
+#[cfg(feature = "esplora")]
+#[test]
+#[parallel]
+fn indexer_outage_preserves_out_of_band_ack() {
+    for expired in [false, true] {
+        for acks in [[Some(true), None], [Some(true), Some(true)]] {
+            let mut batch = MockOutgoingBatch::new(&acks, None);
+            if !expired {
+                batch.set_unexpired();
+            }
+            // First save the proxy ACKs while the indexer is available.
+            let txn = batch.wallet.database().begin_transaction().unwrap();
+            let data = txn.get_db_data(false).unwrap();
+            assert!(
+                batch
+                    .wallet
+                    .wait_ack(&txn, &data.batch_transfers[0], &data)
+                    .unwrap()
+                    .is_none()
+            );
+            txn.commit().unwrap();
+
+            batch.indexer.reset();
+            let chain_check = batch
+                .indexer
+                .mock("GET", format!("/tx/{}/status", batch.txid).as_str())
+                .with_status(502)
+                .expect(if expired || acks.iter().all(Option::is_some) {
+                    1
+                } else {
+                    0
+                })
+                .create();
+            let no_broadcast = batch.indexer.mock("POST", "/tx").expect(0).create();
+            let online = Online {
+                id: batch.wallet.online_data().as_ref().unwrap().id,
+            };
+            assert!(
+                batch
+                    .wallet
+                    .provide_out_of_band_ack(online, s!("out-of-band"))
+                    .unwrap()
+                    .is_none()
+            );
+            let txn = batch.wallet.database().begin_transaction().unwrap();
+            let transfers = txn.get_batch_transfer_transfers(batch.idx).unwrap();
+            let manual = transfers
+                .iter()
+                .find(|t| t.recipient_id.as_deref() == Some("out-of-band"))
+                .unwrap();
+            assert_eq!(manual.ack, Some(true));
+            assert_eq!(txn.iter_reserved_txos().unwrap().len(), 1);
+            assert_eq!(
+                txn.iter_batch_transfers().unwrap()[0].status,
+                TransferStatus::WaitingCounterparty
+            );
+            txn.commit().unwrap();
+            chain_check.assert();
+            no_broadcast.assert();
+        }
+    }
+}
