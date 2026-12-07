@@ -940,10 +940,6 @@ impl RgbStore for &DbTxn {
         Ok(ids)
     }
 
-    fn any_op_invalid(&self, opids: &BTreeSet<OpId>) -> Result<bool, Error> {
-        Ok(!self.invalid_ops_among(opids)?.is_empty())
-    }
-
     fn set_op_validity(&mut self, opid: OpId, valid: bool) -> Result<(), Error> {
         let key = enc(&opid)?;
         if valid {

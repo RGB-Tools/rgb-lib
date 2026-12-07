@@ -40,4 +40,14 @@ all = ["camel_case"]
 camel_case = ["rgb-lib/camel_case"]
 
 [patch.crates-io]
-rgb-consensus = { git = "https://github.com/rgb-protocol/rgb-consensus", rev = "09c49d2943019257406269794adc9275937cbfef" }
+rgb-aluvm = { git = "https://github.com/rgb-protocol/rgb-aluvm", rev = "4bdc08ca986aa974397e12255b3d721a47f6b932" }
+rgb-ascii-armor = { git = "https://github.com/rgb-protocol/rgb-ascii-armor", rev = "871a672a64a925d4c5f84d8d38a814979ef8d296" }
+rgb-baid64 = { git = "https://github.com/rgb-protocol/rgb-baid64", rev = "b048d48d270ae057f7fa77870ac588017c720c5b" }
+rgb-consensus = { git = "https://github.com/rgb-protocol/rgb-consensus", rev = "b3ed1166b83e1d2eeb2f84bd028c663a26f7f47b" }
+rgb-invoicing = { git = "https://github.com/rgb-protocol/rgb-ops", rev = "3a2a15bc6c57d60e381228f9047a54847d233b15" }
+rgb-ops = { git = "https://github.com/rgb-protocol/rgb-ops", rev = "3a2a15bc6c57d60e381228f9047a54847d233b15" }
+rgb-psbt-utils = { git = "https://github.com/rgb-protocol/rgb-api", rev = "a54c36e7f3e5e49604af9f57dedfd03180281736" }
+rgb-schemas = { git = "https://github.com/rgb-protocol/rgb-schemas", rev = "46cb40217a2c99526304e3d81ed2dee4f79dd69b" }
+rgb-strict-encoding = { git = "https://github.com/rgb-protocol/rgb-strict-encoding", rev = "2f490f054da4d0232335a8d45206913f4367ec80" }
+rgb-strict-encoding-derive = { git = "https://github.com/rgb-protocol/rgb-strict-encoding", rev = "2f490f054da4d0232335a8d45206913f4367ec80" }
+rgb-strict-types = { git = "https://github.com/rgb-protocol/rgb-strict-types", rev = "29e058303545e3293c68c009026327ee482668e0" }
