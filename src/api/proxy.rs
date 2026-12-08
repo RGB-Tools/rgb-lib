@@ -449,6 +449,10 @@ impl ProxyClient {
     /// Same as [`call_multipart`](Self::call_multipart), setting `maybe_received` if the proxy
     /// may have received the request, i.e. unless the connection to it could not be established.
     /// This doesn't depend on what the proxy answers, which a malicious one can make up.
+    ///
+    /// The blocking client sends the streamed body concurrently with the request, so a refused
+    /// connection can surface as the error of the body being dropped instead of as a connection
+    /// one: `maybe_received` can then be set even if the proxy wasn't reached, which is safe.
     fn call_multipart_tracked<R: serde::de::DeserializeOwned>(
         &self,
         method: &str,
@@ -913,8 +917,9 @@ mod tests {
             (res.is_ok(), maybe_received)
         };
 
-        // the connection cannot be established: the request was not received
-        assert_eq!(post("http://127.0.0.1:1"), (false, false));
+        // the connection cannot be established: the request fails, possibly flagged as received
+        // since the refused connection can surface as an error sending the streamed body
+        assert!(!post("http://127.0.0.1:1").0);
 
         // the proxy answers, whatever it answers: the request was received
         let mut server = mockito::Server::new();
