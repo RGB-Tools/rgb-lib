@@ -3,7 +3,11 @@ use std::ffi::OsString;
 #[cfg(all(feature = "electrum", feature = "rgb_fs_store_migration"))]
 use std::fs::File;
 #[cfg(feature = "electrum")]
+use std::net::{Shutdown, SocketAddr, TcpStream};
+#[cfg(feature = "electrum")]
 use std::sync::atomic::{AtomicU64, AtomicUsize};
+#[cfg(feature = "electrum")]
+use std::thread::JoinHandle;
 #[cfg(feature = "_online")]
 use std::{
     process::{Command, Stdio},

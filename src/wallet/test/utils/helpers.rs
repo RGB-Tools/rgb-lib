@@ -1202,6 +1202,67 @@ pub(crate) fn proxy_failing(
     (server, mock, endpoint)
 }
 
+// TCP relay to the proxy that can be stopped, for the proxy to be reachable through the transport
+// endpoint of the relay only until then
+#[cfg(feature = "electrum")]
+pub(crate) struct ProxyRelay {
+    pub(crate) endpoint: String,
+    addr: SocketAddr,
+    stopped: Arc<AtomicBool>,
+    acceptor: JoinHandle<()>,
+}
+
+#[cfg(feature = "electrum")]
+impl ProxyRelay {
+    pub(crate) fn start() -> Self {
+        Self::start_at(SocketAddr::from(([127, 0, 0, 1], 0)))
+    }
+
+    // start relaying at the given address, e.g. the one of a relay that has been stopped
+    pub(crate) fn start_at(addr: SocketAddr) -> Self {
+        let listener = TcpListener::bind(addr).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let stopped = Arc::new(AtomicBool::new(false));
+        let acceptor = std::thread::spawn({
+            let stopped = stopped.clone();
+            move || {
+                for client in listener.incoming() {
+                    if stopped.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let client = client.unwrap();
+                    let proxy = TcpStream::connect(PROXY_HOST.split('/').next().unwrap()).unwrap();
+                    for (mut from, mut to) in [
+                        (client.try_clone().unwrap(), proxy.try_clone().unwrap()),
+                        (proxy, client),
+                    ] {
+                        std::thread::spawn(move || {
+                            let _ = io::copy(&mut from, &mut to);
+                            let _ = to.shutdown(Shutdown::Write);
+                        });
+                    }
+                }
+            }
+        });
+        Self {
+            endpoint: format!("rpc://{addr}/json-rpc"),
+            addr,
+            stopped,
+            acceptor,
+        }
+    }
+
+    // stop relaying: connections to the transport endpoint are refused from now on, until a
+    // relay is started at the returned address
+    pub(crate) fn stop(self) -> SocketAddr {
+        self.stopped.store(true, Ordering::Relaxed);
+        // wake the acceptor up, for it to close the listener
+        let _ = TcpStream::connect(self.addr);
+        self.acceptor.join().unwrap();
+        self.addr
+    }
+}
+
 // forward a request received by a mock proxy to the real one, returning its response body
 #[cfg(feature = "electrum")]
 fn forward_to_proxy(req: &mockito::Request, body: Vec<u8>) -> Vec<u8> {

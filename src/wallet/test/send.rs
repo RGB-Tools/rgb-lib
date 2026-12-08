@@ -14082,9 +14082,9 @@ fn send_post_error_revoked() {
     let result = party.wallet.send_end(party.online, signed_psbt.clone());
     assert_matches!(result, Err(Error::NoValidTransportEndpoint));
 
-    // the operation can no longer complete, so it cannot be ended again
+    // the operation can no longer complete: ending it again tells that it was cancelled
     let result = party.wallet.send_end(party.online, signed_psbt);
-    assert_matches!(result, Err(Error::SignedTxCleared));
+    assert_matches!(result, Err(Error::SendCancelled));
     assert!(
         party
             .list_transfers(Some(&asset.asset_id))
@@ -14397,5 +14397,316 @@ fn send_post_error_donation_refused_but_stored() {
     party.wait_for_transfer_status_sender(None, &txid, TransferStatus::Settled);
     let change = AMOUNT - amount;
     assert_eq!(party.get_asset_balance(&asset.asset_id).settled, change);
+    assert_eq!(rcv_party.get_asset_balance(&asset.asset_id).settled, amount);
+}
+
+// begin a send to the recipient of the given invoice through the given transport endpoint, with
+// the given sender proxy, returning the signed PSBT to end it with
+#[cfg(feature = "electrum")]
+fn send_post_error_begin(
+    party: &mut SinglesigParty,
+    asset_id: &str,
+    amount: u64,
+    receive_data: &ReceiveData,
+    transport_endpoint: &str,
+    sender_transport_endpoint: &str,
+) -> String {
+    let recipient_map =
+        send_post_error_recipient_map(asset_id, amount, receive_data, transport_endpoint);
+    let begin = party
+        .wallet
+        .send_begin(
+            party.online,
+            recipient_map,
+            false,
+            FEE_RATE,
+            MIN_CONFIRMATIONS,
+            default_send_expiration(),
+            Some(sender_transport_endpoint.to_string()),
+            true,
+        )
+        .unwrap();
+    party.wallet.sign_psbt(begin.psbt, None).unwrap()
+}
+
+#[cfg(feature = "electrum")]
+#[test]
+#[parallel]
+fn send_post_error_unreachable_revoked() {
+    initialize();
+
+    let amount: u64 = 66;
+
+    let mut party = get_funded_party!();
+    let mut rcv_party = get_funded_party!();
+    let asset = party.issue_asset_nia(None);
+    let issue_outpoint = send_post_error_issue_outpoint(&mut party, &asset.asset_id);
+
+    // the sender reaches the recipient proxy through a relay, which stops once the send has begun
+    let relay = ProxyRelay::start();
+    let receive_data = rcv_party.blind_receive();
+    let signed_psbt = send_post_error_begin(
+        &mut party,
+        &asset.asset_id,
+        amount,
+        &receive_data,
+        &relay.endpoint,
+        &PROXY_ENDPOINT,
+    );
+    relay.stop();
+
+    // the recipient proxy cannot be reached, so the send fails: the sender proxy revokes the
+    // signed TX, leaving nothing behind but the mark that the send was cancelled
+    let result = party.wallet.send_end(party.online, signed_psbt.clone());
+    assert_matches!(result, Err(Error::Proxy { .. }));
+    let txid = Psbt::from_str(&signed_psbt)
+        .unwrap()
+        .unsigned_tx
+        .compute_txid()
+        .to_string();
+    let send_cancelled_file = party
+        .wallet
+        .get_transfer_dir(&txid)
+        .join(SEND_CANCELLED_FILE);
+    assert!(send_cancelled_file.exists());
+
+    // the operation can no longer complete: ending it again tells that it was cancelled
+    let result = party.wallet.send_end(party.online, signed_psbt.clone());
+    assert_matches!(result, Err(Error::SendCancelled));
+
+    // if the mark is lost the sender proxy still tells that the signed TX was revoked, so ending
+    // the send again tells the same and marks it again
+    std::fs::remove_file(&send_cancelled_file).unwrap();
+    let result = party.wallet.send_end(party.online, signed_psbt);
+    assert_matches!(result, Err(Error::SendCancelled));
+    assert!(send_cancelled_file.exists());
+    assert!(
+        party
+            .list_transfers(Some(&asset.asset_id))
+            .iter()
+            .all(|t| t.kind != TransferKind::Send)
+    );
+
+    // the inputs are unspent and the sender can still spend its whole balance
+    assert!(send_post_error_is_unspent(&issue_outpoint));
+    assert_eq!(
+        party.get_asset_balance(&asset.asset_id),
+        Balance {
+            settled: AMOUNT,
+            future: AMOUNT,
+            spendable: AMOUNT,
+        }
+    );
+
+    // the failed send didn't use the invoice, which a new send can pay
+    let recipient_map =
+        send_post_error_recipient_map(&asset.asset_id, amount, &receive_data, &PROXY_ENDPOINT);
+    let txid = party.send_result(&recipient_map).unwrap().txid;
+    rcv_party.wait_for_refresh(None);
+    party.wait_for_refresh(Some(&asset.asset_id));
+    mine(false);
+    rcv_party.wait_for_transfer_status_recipient(
+        None,
+        &receive_data.recipient_id,
+        TransferStatus::Settled,
+    );
+    party.wait_for_transfer_status_sender(None, &txid, TransferStatus::Settled);
+    let change = AMOUNT - amount;
+    assert_eq!(party.get_asset_balance(&asset.asset_id).settled, change);
+    assert_eq!(rcv_party.get_asset_balance(&asset.asset_id).settled, amount);
+}
+
+#[cfg(feature = "electrum")]
+#[test]
+#[parallel]
+fn send_post_error_unreachable_revoked_expired() {
+    initialize();
+
+    let amount: u64 = 66;
+    let skew_margin: u32 = 15;
+    MOCK_CLOCK_SKEW_MARGIN.replace(Some(skew_margin));
+
+    let mut party = get_funded_party!();
+    let mut rcv_party = get_funded_party!();
+    let asset = party.issue_asset_nia(None);
+
+    // the sender reaches the recipient proxy through a relay, which stops once the send, which
+    // expires shortly, has begun
+    let relay = ProxyRelay::start();
+    let receive_data = rcv_party.blind_receive();
+    let recipient_map =
+        send_post_error_recipient_map(&asset.asset_id, amount, &receive_data, &relay.endpoint);
+    let expiration = now().unix_timestamp() + i64::from(skew_margin) + 5;
+    let begin = party
+        .wallet
+        .send_begin(
+            party.online,
+            recipient_map,
+            false,
+            FEE_RATE,
+            MIN_CONFIRMATIONS,
+            expiration as u64,
+            Some(PROXY_ENDPOINT.clone()),
+            true,
+        )
+        .unwrap();
+    let signed_psbt = party.wallet.sign_psbt(begin.psbt, None).unwrap();
+    relay.stop();
+
+    // the recipient proxy cannot be reached, so the send fails and the sender proxy revokes the
+    // signed TX
+    let result = party.wallet.send_end(party.online, signed_psbt.clone());
+    assert_matches!(result, Err(Error::Proxy { .. }));
+
+    // once the operation has expired the sender proxy no longer tells that its signed TX was
+    // revoked, but ending the send again still tells that it was cancelled, saving nothing
+    let sleep_secs = std::cmp::max(expiration + 1 - now().unix_timestamp(), 0) as u64;
+    std::thread::sleep(Duration::from_secs(sleep_secs));
+    let result = party.wallet.send_end(party.online, signed_psbt);
+    assert_matches!(result, Err(Error::SendCancelled));
+    assert!(
+        party
+            .list_transfers(Some(&asset.asset_id))
+            .iter()
+            .all(|t| t.kind != TransferKind::Send)
+    );
+}
+
+#[cfg(feature = "electrum")]
+#[test]
+#[parallel]
+fn send_post_error_unreachable_released() {
+    initialize();
+
+    let amount: u64 = 66;
+
+    let mut party = get_funded_party!();
+    let mut rcv_party = get_funded_party!();
+    let asset = party.issue_asset_nia(None);
+
+    // the sender reaches the recipient proxy through a relay
+    let relay = ProxyRelay::start();
+    let receive_data = rcv_party.blind_receive();
+    let signed_psbt = send_post_error_begin(
+        &mut party,
+        &asset.asset_id,
+        amount,
+        &receive_data,
+        &relay.endpoint,
+        &PROXY_ENDPOINT,
+    );
+
+    // a first attempt to end the send "crashes" after posting the consignment, saving nothing
+    println!("setting MOCK_SEND_END_CRASH");
+    MOCK_SEND_END_CRASH.replace(Some(()));
+    let crashed = party.wallet.send_end(party.online, signed_psbt.clone());
+    assert_matches!(crashed, Err(Error::Internal { .. }));
+    assert!(
+        party
+            .list_transfers(Some(&asset.asset_id))
+            .iter()
+            .all(|t| t.kind != TransferKind::Send)
+    );
+
+    // the recipient gets the consignment and ACKs, so the sender proxy releases the signed TX
+    rcv_party.wait_for_refresh(None);
+
+    // the recipient proxy can no longer be reached when ending the send again, but a recipient
+    // has the signed TX, which the sender proxy doesn't revoke: the operation is saved
+    relay.stop();
+    let txid = party
+        .wallet
+        .send_end(party.online, signed_psbt)
+        .unwrap()
+        .txid;
+    assert!(party.check_test_transfer_status_sender(&txid, TransferStatus::WaitingCounterparty));
+
+    // both parties settle the transfer
+    party.wait_for_refresh(Some(&asset.asset_id));
+    mine(false);
+    rcv_party.wait_for_transfer_status_recipient(
+        None,
+        &receive_data.recipient_id,
+        TransferStatus::Settled,
+    );
+    party.wait_for_transfer_status_sender(None, &txid, TransferStatus::Settled);
+    let change = AMOUNT - amount;
+    assert_eq!(party.get_asset_balance(&asset.asset_id).settled, change);
+    assert_eq!(rcv_party.get_asset_balance(&asset.asset_id).settled, amount);
+}
+
+#[cfg(feature = "electrum")]
+#[test]
+#[parallel]
+fn send_post_error_unreachable_not_revoked() {
+    initialize();
+
+    let amount: u64 = 66;
+
+    let mut party = get_funded_party!();
+    let mut rcv_party = get_funded_party!();
+    let asset = party.issue_asset_nia(None);
+
+    // the sender reaches the recipient proxy through a relay, while its own proxy fails to revoke
+    // the signed TX
+    let relay = ProxyRelay::start();
+    let (_snd_server, _snd_mock, snd_endpoint) = proxy_failing("ack.clean", false, -32000);
+    let receive_data = rcv_party.blind_receive();
+    let signed_psbt = send_post_error_begin(
+        &mut party,
+        &asset.asset_id,
+        amount,
+        &receive_data,
+        &relay.endpoint,
+        &snd_endpoint,
+    );
+
+    // a first attempt to end the send "crashes" after posting the consignment, saving nothing
+    println!("setting MOCK_SEND_END_CRASH");
+    MOCK_SEND_END_CRASH.replace(Some(()));
+    let crashed = party.wallet.send_end(party.online, signed_psbt.clone());
+    assert_matches!(crashed, Err(Error::Internal { .. }));
+    assert!(
+        party
+            .list_transfers(Some(&asset.asset_id))
+            .iter()
+            .all(|t| t.kind != TransferKind::Send)
+    );
+
+    // the recipient proxy can no longer be reached when ending the send again and whether the
+    // signed TX has been released is not known, but the recipient may have the consignment from
+    // the first attempt, as the sender proxy already knew the operation: the operation is saved
+    relay.stop();
+    let txid = party
+        .wallet
+        .send_end(party.online, signed_psbt)
+        .unwrap()
+        .txid;
+    assert!(party.check_test_transfer_status_sender(&txid, TransferStatus::WaitingCounterparty));
+
+    // the recipient gets the consignment, ACKs, obtains the TX and broadcasts it
+    rcv_party.wait_for_refresh(None);
+    assert!(rcv_party.check_test_transfer_status_recipient(
+        &receive_data.recipient_id,
+        TransferStatus::WaitingConfirmations
+    ));
+    mine(false);
+    rcv_party.wait_for_transfer_status_recipient(
+        None,
+        &receive_data.recipient_id,
+        TransferStatus::Settled,
+    );
+
+    // the sender tracks the transfer and its change
+    party.wait_for_transfer_status_sender(None, &txid, TransferStatus::Settled);
+    let change = AMOUNT - amount;
+    assert_eq!(
+        party.get_asset_balance(&asset.asset_id),
+        Balance {
+            settled: change,
+            future: change,
+            spendable: change,
+        }
+    );
     assert_eq!(rcv_party.get_asset_balance(&asset.asset_id).settled, amount);
 }

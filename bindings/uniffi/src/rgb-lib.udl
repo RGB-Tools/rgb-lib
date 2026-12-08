@@ -172,6 +172,7 @@ interface RgbLibError {
   RejectListService(string details);
   RestClientBuild(string details);
   RgbInspection(string details);
+  SendCancelled();
   SignedTxCleared();
   TooHighInflationAmounts();
   TooHighIssuanceAmounts();

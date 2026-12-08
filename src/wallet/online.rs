@@ -10,6 +10,8 @@ const SIGNED_TX_FILE: &str = "signed.tx";
 const SIGNED_PSBT_FILE: &str = "signed.psbt";
 /// Signed TX released to a recipient, saved to broadcast it again until the broadcast deadline
 const RECEIVED_SIGNED_TX_FILE: &str = "rcv_signed.tx";
+/// Mark of an outgoing transfer cancelled while ending it, saved to tell so when it's ended again
+pub(crate) const SEND_CANCELLED_FILE: &str = "send_cancelled";
 
 const MIN_FEE_RATE: u64 = 1;
 
@@ -7920,6 +7922,27 @@ pub trait WalletOnline: WalletOffline {
             return Err(Error::WrongOperation { txid });
         }
 
+        // a send cancelled at an earlier attempt to end it (its signed TX was revoked on the
+        // sender proxy after a post error) can no longer complete. The wallet keeps track of
+        // that, as the sender proxy doesn't always tell: once the operation has expired it only
+        // reports the expiration
+        //
+        // the mark may be missing: the wallet crashed or failed to write it after the
+        // revocation, or was restored from a backup made before that. The sender proxy then
+        // still tells about the revoked signed TX (see below), but only until the operation
+        // expires: past that the send is saved as if it could complete, for the refresh to fail
+        // it
+        // TODO: replace with the operation journal (RGB-Tools/rgb-lib#128)
+        let send_cancelled_file = transfer_dir.join(SEND_CANCELLED_FILE);
+        if send_cancelled_file.exists() {
+            return Err(Error::SendCancelled);
+        }
+        let mark_send_cancelled = |details: &str| {
+            if let Err(e) = atomic_write(&send_cancelled_file, details.as_bytes()) {
+                warn!(self.logger(), "Cannot mark the send as cancelled: {e}");
+            }
+        };
+
         // extract the signed transaction (needed for its hash and, for donations, to embed it)
         let tx = signed_psbt
             .clone()
@@ -7981,6 +8004,9 @@ pub trait WalletOnline: WalletOffline {
         // the sender proxy and the transfer IDs of the operation once registered there, from
         // when a recipient getting its consignment can obtain the signed TX
         let mut registration = None;
+        // whether the sender proxy knew the operation already, i.e. it was registered by an
+        // earlier attempt to end the send, which may have posted its consignments
+        let mut registered_earlier = false;
         if !info_contents.donation && has_proxy_recipients {
             let mut transfer_data: HashMap<String, AckTransferData> = HashMap::new();
             for (asset_id, info_asset) in &info_contents.transfers {
@@ -8045,19 +8071,27 @@ pub trait WalletOnline: WalletOffline {
             )?;
             if let Some(err) = res.error {
                 match map_proxy_error(err) {
-                    // a prior ACK clean (e.g. by another multisig cosigner) nulled the signed TX
-                    // for this operation; a cosigner now completing it tries to re-supply the
-                    // signed TX, which is expected and should be ignored
+                    // the signed TX of the operation was revoked (ACK clean) and is supplied again
+                    // here, which the sender proxy refuses. This is not a real conflict: signed_tx
+                    // is deterministic (given the same tx bytes and keys) and every other field
+                    // still matches what's registered
                     //
-                    // signed_tx is deterministic (given the same tx bytes and keys) and every other
-                    // field still matches what's registered, meaning this error can only happen in
-                    // the described case (nulled) and is not a real conflict, so continue posting
-                    // the consignment(s) and updating local state
-                    //
-                    // a wallet not sharing its operations revoked the signed TX itself, after a
-                    // post error at an earlier attempt to end the send: the operation can no
-                    // longer complete, so it's not saved as if it could
+                    // in a wallet sharing its operations another wallet (e.g. a multisig
+                    // cosigner) revoked it, while this one still has the operation to complete.
+                    // These wallets don't revoke it after a post error, so that's the other
+                    // wallet deliberately failing the transfer (fail_transfers), which is
+                    // expected: this one goes on posting the consignment(s) and updating its
+                    // local state
                     Error::SignedTxCleared if self.shares_operations() => {}
+                    // a wallet not sharing its operations revoked it itself, after a post error
+                    // at an earlier attempt to end the send, which returned that error: the
+                    // operation can no longer complete, so it's not saved as if it could and the
+                    // caller is told that the send was cancelled. That attempt didn't get to
+                    // mark the send as cancelled, or the mark has been lost since
+                    e @ Error::SignedTxCleared => {
+                        mark_send_cancelled(&e.to_string());
+                        return Err(Error::SendCancelled);
+                    }
                     // the operation has expired: if it was registered earlier (by this wallet
                     // before a crash, or by another multisig cosigner) only the local state is
                     // left to update, from which the refresh settles or fails the operation,
@@ -8071,13 +8105,20 @@ pub trait WalletOnline: WalletOffline {
                     }
                     e => return Err(e),
                 }
+            } else {
+                // the sender proxy tells whether it has just registered the operation
+                registered_earlier = res.result != Some(true);
             }
             registration = Some((proxy_client, transfer_ids));
         }
 
         // an expired operation can no longer progress, so its consignments are not posted
         if !operation_expired {
-            let mut maybe_delivered = false;
+            // whether a recipient may have its consignment. An earlier attempt to end the send
+            // may have posted it (e.g. the wallet crashed before saving the operation), which is
+            // not considered for a wallet sharing its operations, as such an operation is
+            // registered by whichever wallet ends it first and ended again until that succeeds
+            let mut maybe_delivered = registered_earlier && !self.shares_operations();
             let mut post_all = || -> Result<(), Error> {
                 let mut medias = None;
                 let mut tokens = None;
@@ -8122,27 +8163,63 @@ pub trait WalletOnline: WalletOffline {
                 Ok(())
             };
             if let Err(e) = post_all() {
-                // no post reached a recipient proxy, so no recipient can have the consignment,
-                // nor the signed TX then: nothing happened
-                if !maybe_delivered {
-                    return Err(e);
-                }
                 // a recipient may have the consignment and, through it, the signed TX (embedded
                 // in a donation's, released by the sender proxy once ACKed otherwise), so it may
                 // broadcast it: dropping the operation would lose track of its inputs and change.
-                // A registered operation can still be dropped if the sender proxy revokes its
-                // signed TX before it's released (it cannot be ended again then, a new send is
-                // needed), otherwise it's saved as if the posts succeeded, for the refresh to
-                // settle it if the TX is broadcast or fail it once expired
+                // It's then saved as if the posts succeeded, for the refresh to settle it if the
+                // TX is broadcast or fail it once expired, unless it's known that no recipient
+                // can broadcast the TX
                 // TODO: replace with the operation journal (RGB-Tools/rgb-lib#128)
-                if let Some((proxy_client, transfer_ids)) = &registration {
-                    match clean_ack_signed(proxy_client, transfer_ids, &sender_sk) {
-                        Ok(CleanAckOutcome::Revoked) => return Err(e),
-                        outcome => warn!(
+                //
+                // the sender proxy is asked to revoke the signed TX of a registered operation,
+                // even if no post reached a recipient proxy at this attempt to end the send (the
+                // signed TX is not to be left there for an operation the wallet gives up on)
+                //
+                // a wallet sharing its operations doesn't ask for that: the other wallets would
+                // not know and the recipients, once they ACK, could no longer obtain the signed
+                // TX of an operation that the wallets go on ending. Such a wallet doesn't give up
+                // on the operation either, as it ends it again later
+                let clean_ack = registration
+                    .as_ref()
+                    .filter(|_| !self.shares_operations())
+                    .map(|(proxy_client, transfer_ids)| {
+                        clean_ack_signed(proxy_client, transfer_ids, &sender_sk)
+                    });
+                match &clean_ack {
+                    // the signed TX can no longer be released, so the operation is dropped. The
+                    // post error is returned as it is, for the caller to tell what went wrong,
+                    // while ending the send again tells that it was cancelled (a new send is
+                    // needed)
+                    Some(Ok(CleanAckOutcome::Revoked)) => {
+                        info!(
                             self.logger(),
-                            "Signed TX not revoked after a failed post ({outcome:?})"
-                        ),
+                            "Signed TX revoked after a failed post, dropping the send: {e}"
+                        );
+                        mark_send_cancelled(&e.to_string());
+                        return Err(e);
                     }
+                    // a recipient has the signed TX
+                    Some(Ok(CleanAckOutcome::Released)) => warn!(
+                        self.logger(),
+                        "Signed TX not revoked after a failed post, as it's been released"
+                    ),
+                    // the sender proxy knew the operation when this attempt to end the send
+                    // began, so it lost it since (e.g. it dropped its data)
+                    Some(Ok(CleanAckOutcome::Unknown)) => warn!(
+                        self.logger(),
+                        "Signed TX not revoked after a failed post, as the sender proxy lost the operation while the send was being ended"
+                    ),
+                    Some(Err(clean_ack_err)) => warn!(
+                        self.logger(),
+                        "Signed TX not revoked after a failed post: {clean_ack_err}"
+                    ),
+                    // the revocation was not asked for
+                    None => {}
+                }
+                // unless a recipient is known to have the signed TX, nothing happened if no
+                // recipient can have the consignment, and the send can be ended again
+                if !matches!(clean_ack, Some(Ok(CleanAckOutcome::Released))) && !maybe_delivered {
+                    return Err(e);
                 }
                 warn!(
                     self.logger(),

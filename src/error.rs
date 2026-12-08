@@ -901,7 +901,16 @@ pub enum Error {
         details: String,
     },
 
-    /// The proxy's registered signed TX for this operation was previously cleared
+    /// The send was cancelled at an earlier attempt to end it: a consignment could not be posted
+    /// then (the error returned by that attempt tells why) and the signed TX has been revoked on
+    /// the sender proxy, so the send can no longer complete and a new one is needed
+    #[error("Send cancelled")]
+    SendCancelled,
+
+    /// The proxy's registered signed TX for this operation was previously cleared.
+    ///
+    /// This is not returned by the wallet: ending a send whose signed TX was cleared returns
+    /// [`Error::SendCancelled`]
     #[error("Signed TX was cleared")]
     SignedTxCleared,
 

@@ -1360,6 +1360,11 @@ impl Wallet {
     ///
     /// This doesn't require the wallet to have private keys.
     ///
+    /// If a consignment cannot be posted, the error telling why is returned and the sender proxy
+    /// is asked to revoke the signed transaction. Once that's done the send can no longer
+    /// complete and a new one is needed: any later attempt to end the same send returns
+    /// [`Error::SendCancelled`].
+    ///
     /// Returns a [`OperationResult`].
     pub fn send_end(
         &mut self,
