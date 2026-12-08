@@ -212,6 +212,11 @@ pub enum WitnessValidationStatus {
         /// Hash of the block, if the witness transaction has been proven mined in it by the SPV
         /// proof the consignment carries for it, `None` otherwise.
         ///
+        /// A consignment may list the witness transaction with more than one bundle, each with
+        /// an SPV proof of its own or with none: the first one listing it is the one the
+        /// validation goes by, so the proofs the other ones carry are neither verified nor
+        /// reported.
+        ///
         /// The hash is not reported for a witness transaction that has been looked up instead, as
         /// it carries no SPV proof, its proof is invalid (see
         /// [`ValidationWarning::InvalidSpvProof`]) or the resolver doesn't provide block headers.
@@ -330,11 +335,19 @@ impl ConsignmentValidation {
                 _ => None,
             })
             .collect();
-        let proving_headers: HashMap<RgbTxid, Vec<&BlockHeader>> = valid_consignment
-            .bundled_witnesses()
-            .filter_map(|witness_bundle| {
-                let txid = witness_bundle.witness_id();
-                let spv_proof = witness_bundle.spv_proof.as_ref()?;
+        // a witness may be listed by more bundles, each disclosing some of the transitions it
+        // commits to and carrying an SPV proof of its own, or none: the validation resolves it
+        // going by the first bundle listing it, so that's the only proof that has been verified
+        let mut spv_proofs: HashMap<RgbTxid, Option<&SpvProof>> = HashMap::new();
+        for witness_bundle in valid_consignment.bundled_witnesses() {
+            spv_proofs
+                .entry(witness_bundle.witness_id())
+                .or_insert(witness_bundle.spv_proof.as_ref());
+        }
+        let proving_headers: HashMap<RgbTxid, Vec<&BlockHeader>> = spv_proofs
+            .into_iter()
+            .filter_map(|(txid, spv_proof)| {
+                let spv_proof = spv_proof?;
                 if invalid_spv_proofs.contains(&txid) {
                     return None;
                 }
