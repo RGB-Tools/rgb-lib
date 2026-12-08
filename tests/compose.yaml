@@ -137,7 +137,7 @@ services:
       - hub:/srv/data
       - ./hub/config.toml:/srv/data/config.toml:ro
   anvil:
-    image: ghcr.io/foundry-rs/foundry:v1.9.0
+    image: ghcr.io/foundry-rs/foundry:v1.10.1
     command: >
       anvil
       --host 0.0.0.0
