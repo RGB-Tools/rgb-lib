@@ -105,7 +105,7 @@ services:
     ports:
       - 3002:3000
   reject-lists:
-    image: nginx:1.31
+    image: nginx:1.31.1
     ports:
       - 8140:80
     volumes:
