@@ -88,9 +88,15 @@ fn success() {
         .iter()
         .find(|w| w.txid == txid_2)
         .unwrap();
+    // the header of the block is fetched to verify the proof, so its hash is reported
+    let block_hash_2 = node_cli(
+        Node::Bitcoind,
+        &["getblockhash", &proof_2.block_height.to_string()],
+    );
     assert_matches!(
-        witness_2.status,
-        WitnessValidationStatus::Mined { height, .. } if height == proof_2.block_height.get()
+        &witness_2.status,
+        WitnessValidationStatus::Mined { height, block_hash, .. }
+            if *height == proof_2.block_height.get() && *block_hash == Some(block_hash_2)
     );
 
     // a proof already there is kept, even if it no longer verifies, as only the missing ones are
@@ -120,6 +126,18 @@ fn success() {
     assert_matches!(
         &validation.warnings[..],
         [ValidationWarning::InvalidSpvProof { txid, .. }] if *txid == txid_2
+    );
+    // the witness is found in the same block, whose hash is no longer reported as the proof
+    // doesn't prove it's there
+    let witness_2 = validation
+        .witnesses
+        .iter()
+        .find(|w| w.txid == txid_2)
+        .unwrap();
+    assert_matches!(
+        witness_2.status,
+        WitnessValidationStatus::Mined { height, block_hash: None, .. }
+            if height == proof_2.block_height.get()
     );
 
     // dropping the stale proof gets the valid one back

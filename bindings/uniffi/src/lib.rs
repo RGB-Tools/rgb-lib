@@ -266,7 +266,11 @@ impl From<RgbLibValidatedWitness> for ValidatedWitness {
 
 // temporary solution needed because the UDL Enum and Remote attributes are incompatible with each other
 pub enum WitnessValidationStatus {
-    Mined { height: u32, timestamp: i64 },
+    Mined {
+        height: u32,
+        timestamp: i64,
+        block_hash: Option<String>,
+    },
     Tentative,
     Ignored,
     Archived,
@@ -274,9 +278,15 @@ pub enum WitnessValidationStatus {
 impl From<RgbLibWitnessValidationStatus> for WitnessValidationStatus {
     fn from(orig: RgbLibWitnessValidationStatus) -> Self {
         match orig {
-            RgbLibWitnessValidationStatus::Mined { height, timestamp } => {
-                WitnessValidationStatus::Mined { height, timestamp }
-            }
+            RgbLibWitnessValidationStatus::Mined {
+                height,
+                timestamp,
+                block_hash,
+            } => WitnessValidationStatus::Mined {
+                height,
+                timestamp,
+                block_hash,
+            },
             RgbLibWitnessValidationStatus::Tentative => WitnessValidationStatus::Tentative,
             RgbLibWitnessValidationStatus::Ignored => WitnessValidationStatus::Ignored,
             RgbLibWitnessValidationStatus::Archived => WitnessValidationStatus::Archived,

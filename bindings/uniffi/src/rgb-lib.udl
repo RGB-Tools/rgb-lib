@@ -1106,7 +1106,7 @@ dictionary ValidatedWitness {
 
 [Enum]
 interface WitnessValidationStatus {
-  Mined(u32 height, i64 timestamp);
+  Mined(u32 height, i64 timestamp, string? block_hash);
   Tentative();
   Ignored();
   Archived();

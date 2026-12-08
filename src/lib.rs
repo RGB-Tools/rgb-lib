@@ -245,7 +245,8 @@ pub use crate::{
 };
 
 #[cfg(feature = "_validation")]
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
+use std::cell::RefCell;
 // `cmp::Ordering` is qualified, as the crate also imports `sync::atomic::Ordering`
 #[cfg(feature = "esplora")]
 use std::cmp;
@@ -669,9 +670,12 @@ use crate::{
     },
     wallet::{AssetFilter, Balance, LocalRgbAllocation, LocalUnspent, NUM_KNOWN_SCHEMAS},
 };
-// the mock electrum server of the validation tests, shared with the wallet ones
+// the genesis header and the mock electrum server of the validation tests, shared with the wallet
+// ones
 #[cfg(all(test, feature = "electrum"))]
-use crate::no_wallet::validation::tests::start_single_connection_electrum_mock;
+use crate::no_wallet::validation::tests::{
+    GENESIS_HEADER_HEX, start_single_connection_electrum_mock,
+};
 #[cfg(all(test, feature = "wallet"))]
 use crate::{
     keys::generate_keys,

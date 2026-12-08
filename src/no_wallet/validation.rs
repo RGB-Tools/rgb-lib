@@ -197,8 +197,11 @@ pub struct ValidatedWitness {
 }
 
 /// Status of a witness transaction of a validated consignment, see [`ValidatedWitness::status`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
-#[cfg_attr(feature = "camel_case", serde(rename_all = "camelCase"))]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[cfg_attr(
+    feature = "camel_case",
+    serde(rename_all = "camelCase", rename_all_fields = "camelCase")
+)]
 pub enum WitnessValidationStatus {
     /// Mined in a block
     Mined {
@@ -206,6 +209,17 @@ pub enum WitnessValidationStatus {
         height: u32,
         /// Timestamp of the block
         timestamp: i64,
+        /// Hash of the block, if the witness transaction has been proven mined in it by the SPV
+        /// proof the consignment carries for it, `None` otherwise.
+        ///
+        /// The hash is not reported for a witness transaction that has been looked up instead, as
+        /// it carries no SPV proof, its proof is invalid (see
+        /// [`ValidationWarning::InvalidSpvProof`]) or the resolver doesn't provide block headers.
+        /// It's not reported either if more than one header the resolver provided for that
+        /// height has the block's timestamp and verifies the proof (competing blocks with the
+        /// same transactions), as the one the witness transaction was proven mined in can't be
+        /// told apart
+        block_hash: Option<String>,
     },
     /// Not mined, e.g. in the mempool, or not broadcast yet if taken from the consignment
     Tentative,
@@ -215,13 +229,28 @@ pub enum WitnessValidationStatus {
     Archived,
 }
 
-impl From<WitnessOrd> for WitnessValidationStatus {
-    fn from(ord: WitnessOrd) -> Self {
+impl WitnessValidationStatus {
+    /// The status of a witness resolved with the given ordering, given the headers fetched for
+    /// the height of its SPV proof that the proof verifies against, if any.
+    fn new(ord: WitnessOrd, proving_headers: &[&BlockHeader]) -> Self {
         match ord {
-            WitnessOrd::Mined(pos) => Self::Mined {
-                height: pos.height().get(),
-                timestamp: pos.timestamp(),
-            },
+            WitnessOrd::Mined(pos) => {
+                // the timestamp is the one of the header the proof has been verified against. If
+                // more of the headers have it (competing blocks with the same merkle root and
+                // timestamp), there's no telling which one that is
+                let mut headers = proving_headers
+                    .iter()
+                    .filter(|header| i64::from(header.time) == pos.timestamp());
+                let block_hash = match (headers.next(), headers.next()) {
+                    (Some(header), None) => Some(header.block_hash().to_string()),
+                    _ => None,
+                };
+                Self::Mined {
+                    height: pos.height().get(),
+                    timestamp: pos.timestamp(),
+                    block_hash,
+                }
+            }
             WitnessOrd::Tentative => Self::Tentative,
             WitnessOrd::Ignored => Self::Ignored,
             WitnessOrd::Archived => Self::Archived,
@@ -231,7 +260,10 @@ impl From<WitnessOrd> for WitnessValidationStatus {
 
 /// A warning of a validated consignment, see [`ConsignmentValidation::warnings`].
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
-#[cfg_attr(feature = "camel_case", serde(rename_all = "camelCase"))]
+#[cfg_attr(
+    feature = "camel_case",
+    serde(rename_all = "camelCase", rename_all_fields = "camelCase")
+)]
 pub enum ValidationWarning {
     /// Witness transactions mined above the [`ConsignmentValidation::safe_height`], or not mined
     UnsafeHistory {
@@ -278,21 +310,54 @@ impl From<&Warning> for ValidationWarning {
 
 impl ConsignmentValidation {
     /// Report the given validated consignment, validated with the given safe height, having the
-    /// witness with the given ID (if any) taken from the consignment, along with its inspection
-    /// (if any).
+    /// witness with the given ID (if any) taken from the consignment, along with the block headers
+    /// fetched while resolving its witnesses (by height) and its inspection (if any).
     pub(crate) fn new<const TRANSFER: bool>(
         valid_consignment: &ValidConsignment<TRANSFER>,
         safe_height: Option<NonZeroU32>,
         offchain_witness_id: Option<RgbTxid>,
+        block_headers: &HashMap<NonZeroU32, Vec<BlockHeader>>,
         inspection: Option<ConsignmentInspection>,
     ) -> Self {
         let status = valid_consignment.validation_status();
+        // a witness is proven by the SPV proof it carries unless the proof is reported as invalid
+        // (it has then been looked up instead) or its block header couldn't be fetched
+        let invalid_spv_proofs: HashSet<RgbTxid> = status
+            .warnings
+            .iter()
+            .filter_map(|warning| match warning {
+                Warning::InvalidSpvProof(_, txid) => Some(*txid),
+                _ => None,
+            })
+            .collect();
+        let proving_headers: HashMap<RgbTxid, Vec<&BlockHeader>> = valid_consignment
+            .bundled_witnesses()
+            .filter_map(|witness_bundle| {
+                let txid = witness_bundle.witness_id();
+                let spv_proof = witness_bundle.spv_proof.as_ref()?;
+                if invalid_spv_proofs.contains(&txid) {
+                    return None;
+                }
+                // more headers may have been fetched for the height of the proof, if a reorg
+                // replaced the block while resolving the witnesses, and the proof has been
+                // verified against one of them
+                let headers = block_headers
+                    .get(&spv_proof.block_height)?
+                    .iter()
+                    .filter(|header| spv_proof.validate(txid, header).is_ok())
+                    .collect();
+                Some((txid, headers))
+            })
+            .collect();
         let mut witnesses: Vec<ValidatedWitness> = status
             .tx_ord_map
             .iter()
             .map(|(txid, ord)| ValidatedWitness {
                 txid: txid.to_string(),
-                status: (*ord).into(),
+                status: WitnessValidationStatus::new(
+                    *ord,
+                    proving_headers.get(txid).map_or(&[], Vec::as_slice),
+                ),
                 from_consignment: offchain_witness_id == Some(*txid),
             })
             .collect();
@@ -904,10 +969,14 @@ fn validate_loaded_consignment<const TRANSFER: bool>(
         build_ops_dag: asset_schema.supports_reject_list(),
         safe_height,
     };
+    // the validated consignment only tells the position of its mined witnesses, so the headers
+    // fetched to verify their SPV proofs are kept to report the hash of the blocks of the proven
+    // ones as well
+    let resolver = HeaderKeepingResolver::new(resolver);
     let valid_consignment = validate_consignment_internal(
         consignment,
         offchain_witness_id,
-        resolver,
+        &resolver,
         claim_resolution,
         &validation_config,
     )?;
@@ -933,6 +1002,7 @@ fn validate_loaded_consignment<const TRANSFER: bool>(
         &valid_consignment,
         safe_height,
         offchain_witness_id,
+        &resolver.block_headers.into_inner(),
         inspection,
     ))
 }
@@ -1019,6 +1089,41 @@ impl ResolveWitness for ChainResolver<'_> {
     }
     fn get_block_header(&self, height: NonZeroU32) -> Result<BlockHeader, WitnessResolverError> {
         self.inner.get_block_header(height)
+    }
+    fn check_chain_net(&self, chain_net: ChainNet) -> Result<(), WitnessResolverError> {
+        self.inner.check_chain_net(chain_net)
+    }
+}
+
+/// Witness resolver keeping the block headers the given resolver is asked for, by height: all
+/// the different ones it provides for a height, as it may be asked for it more than once and a
+/// reorg may replace the block in the meanwhile.
+pub(crate) struct HeaderKeepingResolver<'r> {
+    pub(crate) inner: &'r dyn ResolveWitness,
+    pub(crate) block_headers: RefCell<HashMap<NonZeroU32, Vec<BlockHeader>>>,
+}
+
+impl<'r> HeaderKeepingResolver<'r> {
+    pub(crate) fn new(inner: &'r dyn ResolveWitness) -> Self {
+        Self {
+            inner,
+            block_headers: RefCell::new(HashMap::new()),
+        }
+    }
+}
+
+impl ResolveWitness for HeaderKeepingResolver<'_> {
+    fn resolve_witness(&self, witness_id: RgbTxid) -> Result<WitnessStatus, WitnessResolverError> {
+        self.inner.resolve_witness(witness_id)
+    }
+    fn get_block_header(&self, height: NonZeroU32) -> Result<BlockHeader, WitnessResolverError> {
+        let header = self.inner.get_block_header(height)?;
+        let mut block_headers = self.block_headers.borrow_mut();
+        let headers = block_headers.entry(height).or_default();
+        if !headers.contains(&header) {
+            headers.push(header);
+        }
+        Ok(header)
     }
     fn check_chain_net(&self, chain_net: ChainNet) -> Result<(), WitnessResolverError> {
         self.inner.check_chain_net(chain_net)
@@ -1506,7 +1611,7 @@ fn history_rejected(
 pub(crate) mod tests {
     use super::*;
 
-    const GENESIS_HEADER_HEX: &str = "0100000000000000000000000000000000000000000000000000000000000000000000003ba3edfd7a7b12b27ac72c3e67768f617fc81bc3888a51323a9fb8aa4b1e5e4a29ab5f49ffff001d1dac2b7c";
+    pub(crate) const GENESIS_HEADER_HEX: &str = "0100000000000000000000000000000000000000000000000000000000000000000000003ba3edfd7a7b12b27ac72c3e67768f617fc81bc3888a51323a9fb8aa4b1e5e4a29ab5f49ffff001d1dac2b7c";
 
     /// Start a mock electrum server that accepts a single connection, refusing any further one,
     /// and answers the requests needed to check it can be reached, returning its URL.
