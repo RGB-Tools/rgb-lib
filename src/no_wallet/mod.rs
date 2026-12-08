@@ -20,6 +20,7 @@ pub use inspection::{
     RgbRejectListInfo, RgbTransitionInfo, TransitionGlobal, TransitionMetadata,
     inspect_consignment, inspect_fascia,
 };
+pub(crate) use inspection::{BundleSelection, consignment_inspection};
 #[cfg(feature = "wallet")]
 pub(crate) use inspection::{bundle_info, fascia_from_file, fascia_inspection};
 #[cfg(feature = "_validation")]

@@ -67,6 +67,47 @@ fn success() {
     )
     .unwrap();
     assert_eq!(validation.asset_id, asset.asset_id);
+    // the consignment is not inspected unless requested
+    assert_eq!(validation.inspection, None);
+
+    // the validated consignment is inspected when requested
+    let validate_inspecting =
+        |consignment_path: &str, bundle_filter: BundleFilter, offchain_txid: Option<&str>| {
+            validate_consignment(
+                consignment_path,
+                &electrum_indexer_config(),
+                &HashMap::new(),
+                None,
+                &ValidationOptions {
+                    inspect: Some(bundle_filter),
+                    ..validation_options(offchain_txid)
+                },
+            )
+        };
+    let inspection =
+        inspect_consignment(consignment_path.clone(), BundleFilter::Terminals).unwrap();
+    assert_eq!(inspection.witnesses.len(), 1);
+    assert_eq!(inspection.witnesses[0].txid, txid);
+    for bundle_filter in [
+        BundleFilter::All,
+        BundleFilter::Terminals,
+        BundleFilter::Witness(txid.clone()),
+    ] {
+        let validation =
+            validate_inspecting(&consignment_path, bundle_filter, Some(&txid)).unwrap();
+        assert_eq!(validation.inspection.as_ref(), Some(&inspection));
+    }
+    // an invalid consignment is reported as such, whatever the inspection would report
+    let result = validate_inspecting(&consignment_path, BundleFilter::Terminals, None);
+    assert_matches!(result, Err(Error::ConsignmentValidationFailed { .. }));
+    // a witness to inspect that is invalid or that the consignment doesn't have is refused before
+    // resolving any witness, so before the consignment is found to be invalid
+    let bundle_filter = BundleFilter::Witness("invalid".to_string());
+    let result = validate_inspecting(&consignment_path, bundle_filter, None);
+    assert_matches!(result, Err(Error::InvalidTxid));
+    let bundle_filter = BundleFilter::Witness("00".repeat(32));
+    let result = validate_inspecting(&consignment_path, bundle_filter, None);
+    assert_matches!(result, Err(Error::RgbInspection { details: d }) if d.contains("not found"));
 
     // an unconfirmed witness is reported when confirmations are requested
     let validation = validate_test_consignment(&consignment_path, Some(&txid), Some(1)).unwrap();
@@ -102,6 +143,12 @@ fn success() {
     assert!(validation.warnings.is_empty());
     // it has no witness, so no offchain TXID can match one
     let contract_path = contract_file.path().to_string_lossy().to_string();
+    // and its inspection only reports the asset
+    let validation = validate_inspecting(&contract_path, BundleFilter::All, None).unwrap();
+    let contract_inspection = validation.inspection.unwrap();
+    assert!(!contract_inspection.is_transfer);
+    assert_eq!(contract_inspection.genesis, inspection.genesis);
+    assert!(contract_inspection.witnesses.is_empty());
     let result = validate_test_consignment(&contract_path, Some(&txid), None);
     assert_matches!(result, Err(Error::OffchainTxidNotFound { txid: t }) if t == txid);
 

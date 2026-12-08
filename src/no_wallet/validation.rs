@@ -130,6 +130,15 @@ pub struct ValidationOptions {
     /// Validation fails with an [`Error::AssetIdMismatch`] if the consignment is for another
     /// asset, before resolving any of its witnesses.
     pub expected_asset_id: Option<String>,
+    /// The bundles of the consignment to inspect once it has been validated, if any, to show
+    /// information about the asset and the transitions committed by their witness transactions,
+    /// see [`inspect_consignment`].
+    ///
+    /// The inspection is reported in [`ConsignmentValidation::inspection`], so it's the one of
+    /// the validated consignment. Validation fails with an [`Error::InvalidTxid`] if the TXID of
+    /// a [`BundleFilter::Witness`] is invalid and with an [`Error::RgbInspection`] if the
+    /// consignment has no witness with it, before resolving any of its witnesses.
+    pub inspect: Option<BundleFilter>,
 }
 
 #[cfg_attr(
@@ -169,6 +178,9 @@ pub struct ConsignmentValidation {
     pub witnesses: Vec<ValidatedWitness>,
     /// Validation warnings, empty if there's none
     pub warnings: Vec<ValidationWarning>,
+    /// Inspection of the validated consignment, limited to the bundles selected by
+    /// [`ValidationOptions::inspect`]. `None` if no inspection was requested
+    pub inspection: Option<ConsignmentInspection>,
 }
 
 /// A witness transaction of a validated consignment, see [`ConsignmentValidation::witnesses`].
@@ -266,11 +278,13 @@ impl From<&Warning> for ValidationWarning {
 
 impl ConsignmentValidation {
     /// Report the given validated consignment, validated with the given safe height, having the
-    /// witness with the given ID (if any) taken from the consignment.
+    /// witness with the given ID (if any) taken from the consignment, along with its inspection
+    /// (if any).
     pub(crate) fn new<const TRANSFER: bool>(
         valid_consignment: &ValidConsignment<TRANSFER>,
         safe_height: Option<NonZeroU32>,
         offchain_witness_id: Option<RgbTxid>,
+        inspection: Option<ConsignmentInspection>,
     ) -> Self {
         let status = valid_consignment.validation_status();
         let mut witnesses: Vec<ValidatedWitness> = status
@@ -296,6 +310,7 @@ impl ConsignmentValidation {
                 .iter()
                 .map(ValidationWarning::from)
                 .collect(),
+            inspection,
         }
     }
 }
@@ -679,6 +694,12 @@ pub(crate) fn esplora_config(indexer_url: &str) -> EsploraBuilder {
 ///
 /// An [`Error::ConsignmentValidationFailed`] is returned if the consignment is invalid.
 ///
+/// When [`ValidationOptions::inspect`] is provided, the selected bundles of the consignment are
+/// inspected once it has been validated, as [`inspect_consignment`] does, and the inspection is
+/// reported in the returned [`ConsignmentValidation`], so it's the one of the validated
+/// consignment. If the valid consignment cannot be inspected, the error of the inspection
+/// (normally an [`Error::RgbInspection`]) is returned instead.
+///
 /// The validation relies on the following trust assumptions:
 /// - the indexer is trusted to report the witness transactions and their status (including the
 ///   block headers the SPV proofs carried by the consignment are checked against) correctly
@@ -747,8 +768,10 @@ pub fn validate_consignment(
 /// the [`ValidationOptions::offchain_txid`] is taken from the consignment, as it may not have been
 /// broadcast yet, and the terminal operations are checked against the asset's reject list (if
 /// any). When `safe_height` is provided, witnesses mined above it (including unconfirmed ones) are
-/// reported in a warning. The same trust assumptions apply, with the provided resolvers trusted in
-/// place of the indexer, the EVM RPC endpoints and the reject list server.
+/// reported in a warning, and when [`ValidationOptions::inspect`] is provided, the inspection of
+/// the validated consignment is reported as well. The same trust assumptions apply, with the
+/// provided resolvers trusted in place of the indexer, the EVM RPC endpoints and the reject list
+/// server.
 ///
 /// The claim resolver is only needed if the consignment has claims, and the reject
 /// list resolver if the asset has a reject list: an [`Error::NoClaimResolver`] or an
@@ -802,6 +825,11 @@ fn validate_consignment_file(
             })
         })
         .transpose()?;
+    let bundle_selection = options
+        .inspect
+        .as_ref()
+        .map(BundleSelection::try_from)
+        .transpose()?;
     match UniversalFile::load_file(consignment_path) {
         Ok(UniversalFile::Transfer(consignment)) => validate_loaded_consignment(
             &consignment,
@@ -811,6 +839,7 @@ fn validate_consignment_file(
             safe_height,
             offchain_witness_id,
             expected_asset_id,
+            bundle_selection,
             options,
         ),
         Ok(UniversalFile::Contract(consignment)) => validate_loaded_consignment(
@@ -821,6 +850,7 @@ fn validate_consignment_file(
             safe_height,
             offchain_witness_id,
             expected_asset_id,
+            bundle_selection,
             options,
         ),
         _ => Err(Error::InvalidConsignment),
@@ -828,7 +858,8 @@ fn validate_consignment_file(
 }
 
 /// Validate the given consignment, see [`validate_consignment_with_resolver`], then check its
-/// terminal operations against the reject list of its asset (if any).
+/// terminal operations against the reject list of its asset (if any) and inspect the bundles of
+/// the given selection (if any).
 fn validate_loaded_consignment<const TRANSFER: bool>(
     consignment: &Consignment<TRANSFER>,
     resolver: &dyn ResolveWitness,
@@ -837,6 +868,7 @@ fn validate_loaded_consignment<const TRANSFER: bool>(
     safe_height: Option<NonZeroU32>,
     offchain_witness_id: Option<RgbTxid>,
     expected_asset_id: Option<ContractId>,
+    bundle_selection: Option<BundleSelection>,
     options: &ValidationOptions,
 ) -> Result<ConsignmentValidation, Error> {
     if let Some(expected) = expected_asset_id
@@ -859,6 +891,11 @@ fn validate_loaded_consignment<const TRANSFER: bool>(
         return Err(Error::OffchainTxidNotFound {
             txid: witness_id.to_string(),
         });
+    }
+
+    // a witness to inspect that the consignment doesn't have is refused before resolving any
+    if let Some(bundle_selection) = &bundle_selection {
+        bundle_selection.check_witness(consignment)?;
     }
 
     let asset_schema = AssetSchema::try_from(consignment.schema_id())?;
@@ -886,10 +923,17 @@ fn validate_loaded_consignment<const TRANSFER: bool>(
         &reject_check_origins(consignment),
     )?;
 
+    // the consignment is only inspected once it's known to be valid: the inspection reports what
+    // it carries as it is, and an invalid one is reported as such instead
+    let inspection = bundle_selection
+        .map(|bundle_selection| consignment_inspection(consignment, bundle_selection))
+        .transpose()?;
+
     Ok(ConsignmentValidation::new(
         &valid_consignment,
         safe_height,
         offchain_witness_id,
+        inspection,
     ))
 }
 
@@ -1510,6 +1554,7 @@ pub(crate) mod tests {
             bitcoin_network: BitcoinNetwork::Regtest,
             offchain_txid: None,
             expected_asset_id: None,
+            inspect: None,
         };
         let result = validate_consignment(
             "unused",

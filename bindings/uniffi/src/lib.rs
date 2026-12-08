@@ -45,7 +45,7 @@ use rgb_lib::{
         TransferKind, TransferScope as RgbLibTransferScope, TransferTransportEndpoint,
         TransitionGlobal as RgbLibTransitionGlobal, TransportEndpoint as RgbLibTransportEndpoint,
         TypeOfAssignment, TypeOfTransition, Unspent as RgbLibUnspent, UserRole, Utxo,
-        ValidatedWitness as RgbLibValidatedWitness, ValidationOptions,
+        ValidatedWitness as RgbLibValidatedWitness, ValidationOptions as RgbLibValidationOptions,
         ValidationWarning as RgbLibValidationWarning, Wallet as RgbLibWallet, WalletData,
         WalletDescriptors, WitnessData, WitnessValidationStatus as RgbLibWitnessValidationStatus,
         WitnessWithoutProof,
@@ -207,6 +207,23 @@ impl From<Assignment> for RgbLibAssignment {
         }
     }
 }
+pub struct ValidationOptions {
+    pub bitcoin_network: BitcoinNetwork,
+    pub offchain_txid: Option<String>,
+    pub expected_asset_id: Option<String>,
+    pub inspect: Option<BundleFilter>,
+}
+impl From<ValidationOptions> for RgbLibValidationOptions {
+    fn from(orig: ValidationOptions) -> Self {
+        Self {
+            bitcoin_network: orig.bitcoin_network,
+            offchain_txid: orig.offchain_txid,
+            expected_asset_id: orig.expected_asset_id,
+            inspect: orig.inspect.map(|f| f.into()),
+        }
+    }
+}
+
 pub struct ConsignmentValidation {
     pub consignment_id: String,
     pub is_transfer: bool,
@@ -215,6 +232,7 @@ pub struct ConsignmentValidation {
     pub safe_height: Option<u32>,
     pub witnesses: Vec<ValidatedWitness>,
     pub warnings: Vec<ValidationWarning>,
+    pub inspection: Option<ConsignmentInspection>,
 }
 impl From<RgbLibConsignmentValidation> for ConsignmentValidation {
     fn from(orig: RgbLibConsignmentValidation) -> Self {
@@ -226,6 +244,7 @@ impl From<RgbLibConsignmentValidation> for ConsignmentValidation {
             safe_height: orig.safe_height,
             witnesses: orig.witnesses.into_iter().map(|w| w.into()).collect(),
             warnings: orig.warnings.into_iter().map(|w| w.into()).collect(),
+            inspection: orig.inspection.map(|i| i.into()),
         }
     }
 }
@@ -1469,7 +1488,7 @@ fn validate_consignment(
         &indexer_config.into(),
         &evm_rpc_urls,
         min_confirmations,
-        &options,
+        &options.into(),
     )
     .map(|v| v.into())
 }

@@ -429,6 +429,7 @@ pub(crate) fn validation_options(offchain_txid: Option<&str>) -> ValidationOptio
         bitcoin_network: BitcoinNetwork::Regtest,
         offchain_txid: offchain_txid.map(str::to_string),
         expected_asset_id: None,
+        inspect: None,
     }
 }
 

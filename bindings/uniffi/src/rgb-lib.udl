@@ -1080,11 +1080,11 @@ dictionary RgbGenesisInfo {
   sequence<RgbOutputInfo> outputs;
 };
 
-[Remote]
 dictionary ValidationOptions {
   BitcoinNetwork bitcoin_network;
   string? offchain_txid;
   string? expected_asset_id;
+  BundleFilter? inspect;
 };
 
 dictionary ConsignmentValidation {
@@ -1095,6 +1095,7 @@ dictionary ConsignmentValidation {
   u32? safe_height;
   sequence<ValidatedWitness> witnesses;
   sequence<ValidationWarning> warnings;
+  ConsignmentInspection? inspection;
 };
 
 dictionary ValidatedWitness {
