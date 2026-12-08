@@ -1,19 +1,19 @@
 services:
   bitcoind:
-    image: registry.gitlab.com/hashbeam/docker/bitcoind:31.2
-    command: "-fallbackfee=0.0002 -blockfilterindex=1"
+    image: registry.gitlab.com/hashbeam/docker/bitcoind:32.1
+    command: "-fallbackfee=0.0002 -blockfilterindex=1 -rpcmaxconnections=1000"
     ports:
       - 18443:18443
   bitcoind_no_filters:
-    image: registry.gitlab.com/hashbeam/docker/bitcoind:31.2
+    image: registry.gitlab.com/hashbeam/docker/bitcoind:32.1
     profiles: ['tests']
-    command: "-fallbackfee=0.0002"
+    command: "-fallbackfee=0.0002 -rpcmaxconnections=1000"
     ports:
       - 18444:18443
   bitcoind_no_txindex:
-    image: registry.gitlab.com/hashbeam/docker/bitcoind:31.2
+    image: registry.gitlab.com/hashbeam/docker/bitcoind:32.1
     profiles: ['tests']
-    command: "-fallbackfee=0.0002 -txindex=0"
+    command: "-fallbackfee=0.0002 -txindex=0 -rpcmaxconnections=1000"
     ports:
       - 18445:18443
   electrs:
@@ -32,9 +32,9 @@ services:
   # a node relaying blocks only: it follows the chain of the bitcoind service but never gets the
   # unconfirmed TXs it relays
   bitcoind_blocksonly:
-    image: registry.gitlab.com/hashbeam/docker/bitcoind:31.2
+    image: registry.gitlab.com/hashbeam/docker/bitcoind:32.1
     profiles: ['tests']
-    command: "-fallbackfee=0.0002 -blocksonly=1"
+    command: "-fallbackfee=0.0002 -blocksonly=1 -rpcmaxconnections=1000"
   electrs-blocksonly:
     image: registry.gitlab.com/hashbeam/docker/electrs:0.12.1
     profiles: ['tests']
@@ -111,9 +111,9 @@ services:
     volumes:
       - ./lists:/usr/share/nginx/html/lists:ro
   bitcoind_signet_custom:
-    image: registry.gitlab.com/hashbeam/docker/bitcoind:31.2
+    image: registry.gitlab.com/hashbeam/docker/bitcoind:32.1
     profiles: ['tests']
-    command: "-signet -signetchallenge=51 -fallbackfee=0.0002"
+    command: "-signet -signetchallenge=51 -fallbackfee=0.0002 -rpcmaxconnections=1000"
     environment:
       NETWORK: signet
   electrs_signet_custom:
