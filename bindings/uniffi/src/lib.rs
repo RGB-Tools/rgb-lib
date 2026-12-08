@@ -717,6 +717,7 @@ pub struct RgbOperationInfo {
     pub committed_transition_count: u32,
     pub committed_input_count: u32,
     pub transitions: Vec<RgbTransitionInfo>,
+    pub checked_schema: Option<AssetSchema>,
 }
 impl From<RgbLibRgbOperationInfo> for RgbOperationInfo {
     fn from(orig: RgbLibRgbOperationInfo) -> Self {
@@ -725,6 +726,7 @@ impl From<RgbLibRgbOperationInfo> for RgbOperationInfo {
             committed_transition_count: orig.committed_transition_count,
             committed_input_count: orig.committed_input_count,
             transitions: orig.transitions.into_iter().map(|t| t.into()).collect(),
+            checked_schema: orig.checked_schema,
         }
     }
 }
@@ -735,6 +737,7 @@ impl From<RgbOperationInfo> for RgbLibRgbOperationInfo {
             committed_transition_count: orig.committed_transition_count,
             committed_input_count: orig.committed_input_count,
             transitions: orig.transitions.into_iter().map(|t| t.into()).collect(),
+            checked_schema: orig.checked_schema,
         }
     }
 }

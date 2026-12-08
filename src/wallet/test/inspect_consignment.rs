@@ -99,6 +99,8 @@ fn success() {
     assert_eq!(operation.asset_id, asset.asset_id);
     assert_eq!(operation.committed_transition_count, 1);
     assert_eq!(operation.committed_input_count, 1);
+    // the inspection doesn't check the transitions against the schema of the asset
+    assert_eq!(operation.checked_schema, None);
     assert_eq!(operation.transitions.len(), 1);
     let transition = &operation.transitions[0];
     assert_eq!(transition.r#type, TypeOfTransition::Transfer);

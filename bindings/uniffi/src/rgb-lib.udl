@@ -973,6 +973,7 @@ dictionary RgbOperationInfo {
   u32 committed_transition_count;
   u32 committed_input_count;
   sequence<RgbTransitionInfo> transitions;
+  AssetSchema? checked_schema;
 };
 
 [Remote]

@@ -139,6 +139,11 @@ pub struct RgbOperationInfo {
     pub committed_input_count: u32,
     /// Details of the inspected asset transitions committed by the witness transaction
     pub transitions: Vec<RgbTransitionInfo>,
+    /// The schema the inspection checked the transitions against, `None` if it didn't check them
+    /// against any: the inspection of a fascia without a wallet only checks the assets it's given
+    /// the schema of, and the one of a consignment checks none, as that's what validating the
+    /// consignment does (so it's `None` also in the inspection of a validated consignment)
+    pub checked_schema: Option<AssetSchema>,
 }
 
 impl RgbOperationInfo {
@@ -170,6 +175,19 @@ impl RgbInspection {
         self.operations
             .iter()
             .any(RgbOperationInfo::has_concealed_transitions)
+    }
+
+    /// Return whether any of the inspected operations wasn't checked against the schema of its
+    /// asset (see [`RgbOperationInfo::checked_schema`]).
+    ///
+    /// This is meant for the inspection of a fascia. The inspection of a consignment checks none
+    /// of its operations, so this is always `true` for its witnesses, also for the ones of a
+    /// validated consignment, whose transitions the validation checked: it tells nothing about a
+    /// consignment and must not be used to refuse one.
+    pub fn has_unchecked_operations(&self) -> bool {
+        self.operations
+            .iter()
+            .any(|operation| operation.checked_schema.is_none())
     }
 }
 
@@ -580,18 +598,23 @@ pub(crate) fn consignment_inspection<const TRANSFER: bool>(
 /// Which outputs are the signer's isn't known either ([`RgbOutputInfo::is_ours`] is `None`).
 ///
 /// The fascia doesn't carry the schemas of its assets, nor their genesis, which commits to them,
-/// so the transitions are only checked against the schemas given in `asset_schemas`, by asset ID.
-/// If given, it has to hold the schema of every asset of the fascia (the ones of other assets are
-/// ignored) and the structure of the transitions is checked against them: their transition type
-/// and the types, the number of occurrences and the encoding of their metadata, global state,
-/// inputs and assignments. The asset IDs are parsed, so any form of an ID names its asset (e.g.
-/// without the `rgb:` prefix), while one that isn't an asset ID is refused with
+/// so the transitions are only checked against the schemas given in `asset_schemas`, by asset ID:
+/// the structure of the transitions of an asset is checked against its schema, that is their
+/// transition type and the types, the number of occurrences and the encoding of their metadata,
+/// global state, inputs and assignments. The map doesn't have to hold the schema of every asset of
+/// the fascia (e.g. an operation also moves the other assets allocated to the outputs it spends,
+/// which the signer may know nothing about) and the ones of other assets are ignored: the
+/// transitions of an asset whose schema isn't given, as all of them without a map, aren't checked
+/// against any, which each operation reports ([`RgbOperationInfo::checked_schema`], see
+/// [`RgbInspection::has_unchecked_operations`]), so that the signer can refuse an operation moving
+/// an asset it expected to be checked. The asset IDs are parsed, so any form of an ID names its
+/// asset (e.g. without the `rgb:` prefix), while one that isn't an asset ID is refused with
 /// [`Error::InvalidContractId`], and so is an asset given two different schemas, by two forms of
 /// its ID. Nothing binds an asset to the given schema, so a wrong one gives a wrong verdict: it
 /// has to come from what the signer knows about the asset (e.g. its contract consignment, see
 /// [`inspect_consignment`]). The rules a schema enforces through its validation scripts (e.g. a
 /// transfer assigning the amounts it spends) need the allocations the transitions spend, so
-/// they're never checked without a wallet. If not given, none of this is checked.
+/// they're never checked without a wallet.
 #[cfg_attr(
     feature = "wallet",
     doc = "The wallet inspection ([`crate::wallet::RgbWalletOpsOffline::inspect_fascia`]) reports \
@@ -625,23 +648,12 @@ pub fn inspect_fascia(
         entropy,
         max_bundles,
         |contract_id, bundle, witness_tx| {
-            // the schema of the asset, which has to be given for all the assets of the fascia if
-            // it's given for any: one left out would silently go unchecked
+            // the schema of the asset, if given: the transitions of an asset left out aren't
+            // checked against any, which the operation reports
             let asset_schema = asset_schemas
                 .as_ref()
-                .map(|asset_schemas| {
-                    asset_schemas
-                        .get(&contract_id)
-                        .copied()
-                        .ok_or_else(|| Error::RgbInspection {
-                            details: format!(
-                                "bundle for contract {contract_id}: the schema of the asset \
-                                 wasn't given"
-                            ),
-                        })
-                })
-                .transpose()?;
-            let operation = bundle_info(
+                .and_then(|asset_schemas| asset_schemas.get(&contract_id).copied());
+            let mut operation = bundle_info(
                 contract_id,
                 asset_schema,
                 bitcoin_network.into(),
@@ -661,6 +673,7 @@ pub fn inspect_fascia(
                     bundle,
                     witness_tx.compute_txid(),
                 )?;
+                operation.checked_schema = Some(asset_schema);
             }
             Ok(operation)
         },
@@ -671,8 +684,10 @@ pub fn inspect_fascia(
 ///
 /// An asset ID has more than one form (e.g. with or without the `rgb:` prefix), so the schemas
 /// are looked up by parsed ID: comparing the IDs as given would ignore the schema of an asset
-/// whose ID isn't in the form the fascia reports it in, and report it as not given. For the same
-/// reason an ID that can't be parsed is refused, and so is an asset given two different schemas.
+/// whose ID isn't in the form the fascia reports it in, and leave its transitions unchecked,
+/// which is only reported by the operation. For the same reason an ID that can't be parsed is
+/// refused, instead of being taken for the one of an asset the fascia doesn't move, and so is an
+/// asset given two different schemas.
 /// The IDs are parsed in their order, so that the same map is always refused with the same error.
 fn parse_asset_schemas(
     asset_schemas: HashMap<String, AssetSchema>,
@@ -992,6 +1007,10 @@ fn genesis_info(
 /// nothing to resolve the spent allocations from: such an input only reports its opout. An input
 /// spending another transition of the same bundle is expected to be resolved in any case, as the
 /// bundle carries the assignment it spends.
+///
+/// The transitions aren't checked against the given schema, which only tells how to read them: the
+/// operation is returned with no `checked_schema`, which callers that check the transitions set
+/// themselves.
 pub(crate) fn bundle_info(
     contract_id: ContractId,
     asset_schema: Option<AssetSchema>,
@@ -1131,6 +1150,7 @@ pub(crate) fn bundle_info(
         committed_transition_count: bundle.input_map_opids().len() as u32,
         committed_input_count: bundle.input_map.len() as u32,
         transitions,
+        checked_schema: None,
     })
 }
 

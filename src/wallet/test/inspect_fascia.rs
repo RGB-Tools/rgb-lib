@@ -566,8 +566,20 @@ fn without_wallet() {
         serde_json::to_value(&inspection_no_entropy).unwrap(),
         serde_json::to_value(&inspection).unwrap()
     );
+    // without the schema of the asset its transitions aren't checked against any, which the
+    // operation reports, while the wallet always checks them against the one of the asset
+    assert_eq!(inspection.operations[0].checked_schema, None);
+    assert!(inspection.has_unchecked_operations());
+    assert_eq!(
+        wallet_inspection.operations[0].checked_schema,
+        Some(AssetSchema::Nia)
+    );
+    assert!(!wallet_inspection.has_unchecked_operations());
     // given the schema of the asset, the structure of its transitions is checked against it,
     // which the transfer the wallet built passes: the schemas of other assets are ignored
+    let mut inspection_checked = inspection.clone();
+    inspection_checked.operations[0].checked_schema = Some(AssetSchema::Nia);
+    assert!(!inspection_checked.has_unchecked_operations());
     let inspect_with_schemas = |asset_schemas: HashMap<String, AssetSchema>| {
         inspect_fascia(
             res.psbt.clone(),
@@ -585,18 +597,12 @@ fn without_wallet() {
         (other_asset_id.clone(), AssetSchema::Uda),
     ]))
     .unwrap();
-    assert_eq!(
-        serde_json::to_value(&inspection_with_schemas).unwrap(),
-        serde_json::to_value(&inspection).unwrap()
-    );
+    assert_eq!(inspection_with_schemas, inspection_checked);
     // an asset ID names its asset in any of its forms
     let asset_id_no_prefix = asset.asset_id.strip_prefix("rgb:").unwrap().to_string();
     let inspection_with_schemas =
         inspect_with_schemas(HashMap::from([(asset_id_no_prefix, AssetSchema::Nia)])).unwrap();
-    assert_eq!(
-        serde_json::to_value(&inspection_with_schemas).unwrap(),
-        serde_json::to_value(&inspection).unwrap()
-    );
+    assert_eq!(inspection_with_schemas, inspection_checked);
     // an ID that isn't an asset ID is refused, instead of being ignored
     let result = inspect_with_schemas(HashMap::from([
         (asset.asset_id.clone(), AssetSchema::Nia),
@@ -606,17 +612,14 @@ fn without_wallet() {
         result,
         Err(Error::InvalidContractId { contract_id }) if contract_id == "not an asset ID"
     );
-    // if any schema is given, the one of each asset of the fascia has to be
+    // the schema of an asset of the fascia doesn't have to be given: its transitions are then
+    // reported as not checked, as without any schema
     for asset_schemas in [
         HashMap::new(),
         HashMap::from([(other_asset_id.clone(), AssetSchema::Nia)]),
     ] {
-        let result = inspect_with_schemas(asset_schemas);
-        assert_matches!(result, Err(Error::RgbInspection { details: d })
-        if d == format!(
-            "bundle for contract {}: the schema of the asset wasn't given",
-            asset.asset_id
-        ));
+        let inspection_unchecked = inspect_with_schemas(asset_schemas).unwrap();
+        assert_eq!(inspection_unchecked, inspection);
     }
     assert_eq!(inspection.txid, wallet_inspection.txid);
     assert_eq!(inspection.close_method, wallet_inspection.close_method);
@@ -984,15 +987,143 @@ fn without_wallet_schema_structure() {
     assert!(transition_types.contains(&TypeOfTransition::Transfer));
     assert!(transition_types.contains(&TypeOfTransition::Burn));
     let inspection_with_schema = inspect(Some(AssetSchema::Ifa)).unwrap();
-    assert_eq!(
-        serde_json::to_value(&inspection_with_schema).unwrap(),
-        serde_json::to_value(&inspection).unwrap()
-    );
+    let mut inspection_checked = inspection.clone();
+    inspection_checked.operations[0].checked_schema = Some(AssetSchema::Ifa);
+    assert_eq!(inspection_with_schema, inspection_checked);
 
     // the NIA schema defines the transfer but not the burn: without the schema nothing tells
     let result = inspect(Some(AssetSchema::Nia));
     assert_matches!(result, Err(Error::RgbInspection { details: d })
         if d.contains("doesn't follow the NonInflatableAsset schema"));
+}
+
+/// The wallet-less inspection of an operation moving more than one asset doesn't need the schemas
+/// of all of them: each operation reports the schema its transitions were checked against, if
+/// any, and the ones of the assets whose schema is given are checked as when all of them are.
+#[cfg(feature = "electrum")]
+#[test]
+#[parallel]
+fn without_wallet_partial_schemas() {
+    initialize();
+
+    let mut party = get_funded_party!();
+    let mut rcv_party = get_funded_party!();
+
+    // a send of a NIA asset and of the inflation rights of an IFA one, which the NIA schema
+    // doesn't define
+    let asset_nia = party.issue_asset_nia(None);
+    let asset_ifa = party.issue_asset_ifa(None, None, None);
+    let recipient_map = HashMap::from([
+        (
+            asset_nia.asset_id.clone(),
+            vec![blind_recipient(
+                &rcv_party.blind_receive(),
+                Assignment::Fungible(AMOUNT_SMALL),
+            )],
+        ),
+        (
+            asset_ifa.asset_id.clone(),
+            vec![blind_recipient(
+                &rcv_party.blind_receive(),
+                Assignment::InflationRight(AMOUNT_SMALL),
+            )],
+        ),
+    ]);
+    let res = party.send_begin_result(&recipient_map).unwrap();
+    let details = res.details;
+    let inspect = |asset_schemas: Option<&[(&str, AssetSchema)]>| {
+        inspect_fascia(
+            res.psbt.clone(),
+            details.fascia_path.clone(),
+            Some(details.entropy),
+            MAX_FASCIA_SIZE,
+            MAX_FASCIA_BUNDLES,
+            BitcoinNetwork::Regtest,
+            asset_schemas.map(|asset_schemas| {
+                asset_schemas
+                    .iter()
+                    .map(|(asset_id, schema)| (asset_id.to_string(), *schema))
+                    .collect()
+            }),
+        )
+    };
+    // the schema each asset was checked against
+    let checked_schemas = |inspection: &RgbInspection| {
+        let checked_schema = |asset_id: &str| {
+            let mut operations = inspection
+                .operations
+                .iter()
+                .filter(|o| o.asset_id == asset_id);
+            let operation = operations.next().unwrap();
+            assert!(operations.next().is_none());
+            operation.checked_schema
+        };
+        assert_eq!(inspection.operations.len(), 2);
+        (
+            checked_schema(&asset_nia.asset_id),
+            checked_schema(&asset_ifa.asset_id),
+        )
+    };
+    let nia = (asset_nia.asset_id.as_str(), AssetSchema::Nia);
+    let ifa = (asset_ifa.asset_id.as_str(), AssetSchema::Ifa);
+
+    // no schema: nothing is checked
+    let inspection = inspect(None).unwrap();
+    assert_eq!(checked_schemas(&inspection), (None, None));
+    assert!(inspection.has_unchecked_operations());
+
+    // the schema of one of the assets: the other one is reported as not checked, and nothing
+    // else changes in what is reported
+    for (asset_schemas, expected) in [
+        (vec![nia], (Some(AssetSchema::Nia), None)),
+        (vec![ifa], (None, Some(AssetSchema::Ifa))),
+    ] {
+        let inspection_partial = inspect(Some(&asset_schemas)).unwrap();
+        assert_eq!(checked_schemas(&inspection_partial), expected);
+        assert!(inspection_partial.has_unchecked_operations());
+        let mut inspection_unchecked = inspection_partial;
+        for operation in &mut inspection_unchecked.operations {
+            operation.checked_schema = None;
+        }
+        assert_eq!(inspection_unchecked, inspection);
+    }
+
+    // the schemas of both
+    let inspection_all = inspect(Some(&[nia, ifa])).unwrap();
+    assert_eq!(
+        checked_schemas(&inspection_all),
+        (Some(AssetSchema::Nia), Some(AssetSchema::Ifa))
+    );
+    assert!(!inspection_all.has_unchecked_operations());
+
+    // an asset whose schema is given is read and checked by it, whether the ones of the others
+    // are given or not: the NIA schema doesn't define the inflation rights the transfer assigns
+    let ifa_as_nia = (asset_ifa.asset_id.as_str(), AssetSchema::Nia);
+    for asset_schemas in [vec![ifa_as_nia], vec![nia, ifa_as_nia]] {
+        let result = inspect(Some(&asset_schemas));
+        assert_matches!(result, Err(Error::RgbInspection { details: d })
+        if d.starts_with(&format!(
+            "bundle for contract {}: unknown assignment type: ",
+            asset_ifa.asset_id
+        )));
+    }
+
+    // the wallet knows the schemas of its assets and checks them all
+    let wallet_inspection = party
+        .wallet
+        .inspect_fascia(
+            res.psbt.clone(),
+            details.fascia_path.clone(),
+            Some(details.entropy),
+            MAX_FASCIA_SIZE,
+            MAX_FASCIA_BUNDLES,
+        )
+        .unwrap();
+    assert_eq!(
+        checked_schemas(&wallet_inspection),
+        (Some(AssetSchema::Nia), Some(AssetSchema::Ifa))
+    );
+    assert!(!wallet_inspection.has_unchecked_operations());
 }
 
 /// The wallet inspection runs the validation scripts of the schema of the asset on the

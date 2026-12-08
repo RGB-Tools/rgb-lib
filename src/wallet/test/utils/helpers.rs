@@ -525,6 +525,7 @@ pub(crate) fn inspect_schema_rules_transitions(
         assert_eq!(inspection.operations.len(), 1);
         let operation = inspection.operations.into_iter().next().unwrap();
         assert_eq!(operation.asset_id, asset_id);
+        assert_eq!(operation.checked_schema, Some(asset_schema));
         let mut transitions = operation.transitions;
         transitions.sort_by_key(|t| (t.r#type as u8, t.opid.clone()));
         transitions

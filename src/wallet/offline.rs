@@ -3469,7 +3469,7 @@ pub trait WalletOffline: WalletBackup {
                         }
                     })
                 };
-                let operation = bundle_info(
+                let mut operation = bundle_info(
                     contract_id,
                     Some(asset_schema),
                     chain_net,
@@ -3518,6 +3518,7 @@ pub trait WalletOffline: WalletBackup {
                 check_bundle_scripts(contract_id, &schema_rules, bundle, &structures, |opout| {
                     stock_states.get(&opout).cloned()
                 })?;
+                operation.checked_schema = Some(asset_schema);
 
                 Ok(operation)
             },
@@ -3902,10 +3903,11 @@ pub trait RgbWalletOpsOffline: WalletOffline + WalletBackup {
     /// schemas of their assets, which the wallet has the genesis of: both their structure, as
     /// there when the schemas are given, and the validation scripts of the schemas, run on the
     /// allocations the transitions spend (e.g. a transfer has to assign the amounts it spends),
-    /// so that an operation its recipients would refuse isn't signed. The claims a script
-    /// pushes (the lock of a BFA mint) are not confirmed. As there, a fascia file larger than
-    /// `max_fascia_size` bytes is refused with [`Error::FileTooLarge`] before being decoded, and
-    /// a fascia with more than `max_bundles` bundles before inspecting them.
+    /// so that an operation its recipients would refuse isn't signed: every operation reports
+    /// the schema it was checked against ([`RgbOperationInfo::checked_schema`]). The claims a
+    /// script pushes (the lock of a BFA mint) are not confirmed. As there, a fascia file larger
+    /// than `max_fascia_size` bytes is refused with [`Error::FileTooLarge`] before being decoded,
+    /// and a fascia with more than `max_bundles` bundles before inspecting them.
     fn inspect_fascia(
         &self,
         psbt: String,

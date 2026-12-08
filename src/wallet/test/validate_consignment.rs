@@ -96,6 +96,11 @@ fn success() {
         let validation =
             validate_inspecting(&consignment_path, bundle_filter, Some(&txid)).unwrap();
         assert_eq!(validation.inspection.as_ref(), Some(&inspection));
+        // the validation checked the transitions against the schema of the asset, the inspection
+        // didn't, so it doesn't report them as checked, as the one of a fascia would
+        let witness = &validation.inspection.unwrap().witnesses[0];
+        assert_eq!(witness.operations[0].checked_schema, None);
+        assert!(witness.has_unchecked_operations());
     }
     // an invalid consignment is reported as such, whatever the inspection would report
     let result = validate_inspecting(&consignment_path, BundleFilter::Terminals, None);
