@@ -116,7 +116,6 @@ rgb-strict-types = { version = "1.0.6", default-features = false }
 biscuit-auth = { version = "6.0.0", default-features = false, features = [
     "datalog-macro",
 ]}
-chrono = "0.4"
 confy = { version = "2.0.0", default-features = false, features = [
     "toml_conf",
 ] }

@@ -1298,7 +1298,7 @@ fn fail() {
     let expired_token = create_token(
         &root_keypair,
         Role::Cosigner(cosigner_xpubs[0].clone()),
-        Some(Utc::now() - Duration::from_secs(1)),
+        Some(SystemTime::now() - Duration::from_secs(1)),
     );
     let err = ms_go_online_res(&mut wlt_badtoken_multisig, &expired_token).unwrap_err();
     assert_matches!(err, Error::MultisigHubService { details: d } if d == "Missing or invalid credentials");

@@ -25,7 +25,7 @@ pub(super) enum Role {
 pub(super) fn create_token(
     root: &KeyPair,
     role: Role,
-    expiration_date: Option<DateTime<Utc>>,
+    expiration_date: Option<SystemTime>,
 ) -> String {
     let mut authority = biscuit!("");
     match role {
@@ -37,7 +37,7 @@ pub(super) fn create_token(
         }
     }
     if let Some(expiration_date) = expiration_date {
-        let exp = date(&expiration_date.into());
+        let exp = date(&expiration_date);
         authority = biscuit_merge!(authority, r#"check if time($t), $t < {exp};"#);
     }
     authority.build(root).unwrap().to_base64().unwrap()

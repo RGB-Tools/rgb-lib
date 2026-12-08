@@ -8,6 +8,8 @@ use std::net::{Shutdown, SocketAddr, TcpStream};
 use std::sync::atomic::{AtomicU64, AtomicUsize};
 #[cfg(feature = "electrum")]
 use std::thread::JoinHandle;
+#[cfg(feature = "electrum")]
+use std::time::SystemTime;
 #[cfg(feature = "_online")]
 use std::{
     process::{Command, Stdio},
@@ -26,8 +28,6 @@ use bdk_wallet::bitcoin::Denomination;
 use bdk_wallet::descriptor::ExtendedDescriptor;
 #[cfg(feature = "electrum")]
 use biscuit_auth::{KeyPair, builder::date, macros::*};
-#[cfg(feature = "electrum")]
-use chrono::{DateTime, Utc};
 use once_cell::sync::Lazy;
 #[cfg(feature = "electrum")]
 use regex::RegexSet;
