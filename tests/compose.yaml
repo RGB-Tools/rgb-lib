@@ -17,13 +17,13 @@ services:
     ports:
       - 18445:18443
   electrs:
-    image: registry.gitlab.com/hashbeam/docker/electrs:0.11.0
+    image: registry.gitlab.com/hashbeam/docker/electrs:0.12.1
     ports:
       - 50001:50001
     depends_on:
       - bitcoind
   electrs-2:
-    image: registry.gitlab.com/hashbeam/docker/electrs:0.11.0
+    image: registry.gitlab.com/hashbeam/docker/electrs:0.12.1
     profiles: ['tests']
     ports:
       - 50002:50001
@@ -36,7 +36,7 @@ services:
     profiles: ['tests']
     command: "-fallbackfee=0.0002 -blocksonly=1"
   electrs-blocksonly:
-    image: registry.gitlab.com/hashbeam/docker/electrs:0.11.0
+    image: registry.gitlab.com/hashbeam/docker/electrs:0.12.1
     profiles: ['tests']
     environment:
       BTCHOST: bitcoind_blocksonly
@@ -117,7 +117,7 @@ services:
     environment:
       NETWORK: signet
   electrs_signet_custom:
-    image: registry.gitlab.com/hashbeam/docker/electrs:0.11.0
+    image: registry.gitlab.com/hashbeam/docker/electrs:0.12.1
     profiles: ['tests']
     environment:
       BTCHOST: bitcoind_signet_custom
