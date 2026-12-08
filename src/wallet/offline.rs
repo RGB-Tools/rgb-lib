@@ -3448,9 +3448,37 @@ pub trait WalletOffline: WalletBackup {
                     }
                 }
 
+                // inspect bundle transitions
+                let chain_net = stock.genesis(contract_id)?.chain_net;
+                let asset_schema = AssetSchema::get_from_contract_id(contract_id, &stock)?;
+                let is_ours = |seal: &BuilderSeal<GraphSeal>| {
+                    Some(match seal {
+                        BuilderSeal::Revealed(seal) => {
+                            is_revealed_seal_ours(seal.txid, seal.vout.into_u32())
+                        }
+                        BuilderSeal::Concealed(seal) => {
+                            stock.seal_of_secret(*seal).unwrap_or(None).is_some()
+                        }
+                    })
+                };
+                let operation = bundle_info(
+                    contract_id,
+                    Some(asset_schema),
+                    chain_net,
+                    bundle,
+                    witness_tx,
+                    true,
+                    true,
+                    true,
+                    |opout| stock_inputs.get(&opout).cloned(),
+                    is_ours,
+                    |_| None,
+                )?;
+
                 // safety check: ensure the bundle spends all the stock inputs, as the ones it
                 // doesn't spend would be lost (inputs missing in stock are detected when
-                // inspecting the bundle)
+                // inspecting the bundle). Done once the bundle is inspected, so that one not
+                // disclosing a transition is reported as such, as it is without a wallet
                 let bundle_input_opouts: HashSet<_> = bundle
                     .known_transitions
                     .iter()
@@ -3469,31 +3497,7 @@ pub trait WalletOffline: WalletBackup {
                     });
                 }
 
-                // inspect bundle transitions
-                let chain_net = stock.genesis(contract_id)?.chain_net;
-                let asset_schema = AssetSchema::get_from_contract_id(contract_id, &stock)?;
-                let is_ours = |seal: &BuilderSeal<GraphSeal>| {
-                    Some(match seal {
-                        BuilderSeal::Revealed(seal) => {
-                            is_revealed_seal_ours(seal.txid, seal.vout.into_u32())
-                        }
-                        BuilderSeal::Concealed(seal) => {
-                            stock.seal_of_secret(*seal).unwrap_or(None).is_some()
-                        }
-                    })
-                };
-                bundle_info(
-                    contract_id,
-                    Some(asset_schema),
-                    chain_net,
-                    bundle,
-                    witness_tx,
-                    true,
-                    true,
-                    |opout| stock_inputs.get(&opout).cloned(),
-                    is_ours,
-                    |_| None,
-                )
+                Ok(operation)
             },
         )
     }

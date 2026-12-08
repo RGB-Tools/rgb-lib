@@ -124,7 +124,7 @@ pub struct RgbOperationInfo {
     /// ID of the asset being operated on
     pub asset_id: String,
     /// Number of asset transitions committed by the witness transaction, which can be more than
-    /// the inspected ones
+    /// the inspected ones when inspecting a consignment
     pub committed_transition_count: u32,
     /// Number of asset inputs spent by the transitions committed by the witness transaction
     pub committed_input_count: u32,
@@ -134,7 +134,8 @@ pub struct RgbOperationInfo {
 
 impl RgbOperationInfo {
     /// Return whether the witness transaction commits asset transitions that are not part of the
-    /// inspected ones, meaning the operation contains concealed transitions.
+    /// inspected ones, meaning the operation contains concealed transitions. Only an operation of
+    /// a consignment can, as a fascia with concealed transitions is refused.
     pub fn has_concealed_transitions(&self) -> bool {
         self.committed_transition_count as usize != self.transitions.len()
     }
@@ -507,6 +508,7 @@ pub(crate) fn consignment_inspection<const TRANSFER: bool>(
             &witness_bundle.bundle,
             tx,
             true,
+            false,
             true,
             resolve_input,
             |_| None,
@@ -540,7 +542,9 @@ pub(crate) fn consignment_inspection<const TRANSFER: bool>(
 /// The fascia is checked to be the one of the PSBT transaction and the MPC commitment of its
 /// bundles, rebuilt with the entropy the operation was built with, to be the one the PSBT
 /// transaction commits to, which proves it commits to these bundles only. The bundles are checked
-/// to commit to the inspected transitions.
+/// to commit to the inspected transitions and to nothing else: a fascia that doesn't carry all the
+/// transitions its bundles commit to is refused, as the signer couldn't see what the missing ones
+/// do.
 ///
 /// A fascia file larger than `max_fascia_size` bytes is refused with [`Error::FileTooLarge`] before
 /// being decoded, and a fascia with more than `max_bundles` bundles before inspecting them and
@@ -600,6 +604,7 @@ pub fn inspect_fascia(
                 bitcoin_network.into(),
                 bundle,
                 witness_tx,
+                true,
                 true,
                 false,
                 |_| None,
@@ -892,6 +897,14 @@ fn genesis_info(
 /// other than the one the bundle is filed under are rejected as well, as nothing commits to it,
 /// and so are transitions listed twice, as the input map binds each input to a single transition.
 ///
+/// If `all_disclosed`, the bundle is expected to list all the transitions it commits to, as the
+/// one of a fascia does, so an input map entry that isn't an input of the listed transition it's
+/// bound to is rejected: what spends it isn't shown, while it may e.g. spend an output a listed
+/// transition assigns to an outpoint the witness spends (as a burn does with its split). The
+/// bundle of a consignment only lists the transitions its recipient needs instead. The entries
+/// are matched to the listed transitions by the ID they're listed with, so this is only meant to
+/// be requested along with `check_commitments`, which checks that ID to be the transition's.
+///
 /// Every input is expected to be resolved, by the given function or by another transition of the
 /// same bundle, unless `resolve_inputs` is false, as a fascia inspected without a wallet has
 /// nothing to resolve the spent allocations from: such an input only reports its opout. An input
@@ -904,11 +917,13 @@ pub(crate) fn bundle_info(
     bundle: &TransitionBundle,
     witness_tx: &BdkTransaction,
     check_commitments: bool,
+    all_disclosed: bool,
     resolve_inputs: bool,
     mut resolve_input: impl FnMut(RgbOpout) -> Option<(OutPoint, Assignment)>,
     mut is_ours: impl FnMut(&BuilderSeal<GraphSeal>) -> Option<bool>,
     mut is_terminal: impl FnMut(&OpId) -> Option<bool>,
 ) -> Result<RgbOperationInfo, Error> {
+    debug_assert!(check_commitments || !all_disclosed);
     // looked up for each input, as one may be assigned by another transition of the bundle
     let mut bundle_transitions: HashMap<OpId, &Transition> = HashMap::new();
     for KnownTransition { opid, transition } in bundle.known_transitions.iter() {
@@ -921,6 +936,24 @@ pub(crate) fn bundle_info(
                 ),
             });
         }
+    }
+    // the listed transitions spend their own inputs only, so an entry none of them backs is spent
+    // by a transition that isn't listed, or by none. Checked before inspecting the transitions, so
+    // that a missing one is reported as such whichever it is, rather than by what the listed ones
+    // can no longer resolve
+    if all_disclosed
+        && let Some((opout, opid)) = bundle.input_map.iter().find(|(opout, opid)| {
+            bundle_transitions
+                .get(*opid)
+                .is_none_or(|transition| !transition.inputs().contains(*opout))
+        })
+    {
+        return Err(Error::RgbInspection {
+            details: format!(
+                "bundle for contract {contract_id}: input {opout}, committed to transition \
+                 {opid}, is not spent by a disclosed transition"
+            ),
+        });
     }
     let mut transitions = vec![];
     for KnownTransition { opid, transition } in bundle.known_transitions.iter() {

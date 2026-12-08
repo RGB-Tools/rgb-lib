@@ -402,6 +402,94 @@ fn fail_concealed_bundle_input() {
     assert_matches!(result, Err(Error::RgbInspection { details: d }) if d.contains("isn't assigned by the bundle"));
 }
 
+/// A fascia has to disclose every transition its bundles commit to, so dropping one, which changes
+/// no commitment, makes the inspection fail, also without a wallet and whichever the dropped one
+/// is: a burn without its burn transition would otherwise be shown as its split alone, which only
+/// moves the burnt allocation to an outpoint of the wallet.
+#[cfg(feature = "electrum")]
+#[test]
+#[parallel]
+fn fail_undisclosed_transition() {
+    initialize();
+
+    let mut party = get_funded_party!();
+
+    // a burn, whose bundle has two transitions: the split and the burn spending its output
+    let asset = party.issue_asset_ifa(None, None, None);
+    party.create_utxos_default();
+    let res = party
+        .burn_begin_result(&asset.asset_id, AMOUNT_SMALL, None)
+        .unwrap();
+    let details = res.details;
+    party
+        .wallet
+        .inspect_fascia(
+            res.psbt.clone(),
+            details.fascia_path.clone(),
+            Some(details.entropy),
+            MAX_FASCIA_SIZE,
+            MAX_FASCIA_BUNDLES,
+        )
+        .unwrap();
+
+    let fascia = read_fascia(Path::new(&details.fascia_path)).unwrap();
+    let bundle = fascia.bundles().values().next().unwrap();
+    assert_eq!(bundle.known_transitions.len(), 2);
+    let burn_count = bundle
+        .known_transitions
+        .iter()
+        .filter(|kt| kt.transition.transition_type == TS_BURN)
+        .count();
+    assert_eq!(burn_count, 1);
+
+    for dropped in bundle.known_transitions.iter() {
+        // drop the transition from the ones the fascia discloses: the bundle ID only commits to
+        // the input map, so it, and the commitment the PSBT carries, are unchanged
+        let mut fascia_json = serde_json::to_value(&fascia).unwrap();
+        let known_transitions = fascia_json["bundles"]
+            .as_object_mut()
+            .unwrap()
+            .values_mut()
+            .next()
+            .unwrap()["knownTransitions"]
+            .as_array_mut()
+            .unwrap();
+        known_transitions.retain(|kt| kt["opid"] != serde_json::to_value(dropped.opid).unwrap());
+        assert_eq!(known_transitions.len(), 1);
+        let tampered_fascia: Fascia = serde_json::from_value(fascia_json).unwrap();
+        let tampered_file = tempfile::NamedTempFile::with_prefix("inspect_fascia::").unwrap();
+        write_fascia(tampered_file.path(), &tampered_fascia).unwrap();
+        let tampered_path = tampered_file.path().to_string_lossy().to_string();
+
+        // the input map still commits the inputs of the dropped transition to it, which is what
+        // is reported, with or without a wallet, whether it's the split or the burn. The reported
+        // input is the first of the dropped transition: only its entries are undisclosed and the
+        // input map is sorted by opout, as the inputs of a transition are
+        let undisclosed = format!(
+            "input {}, committed to transition {}, is not spent by a disclosed transition",
+            dropped.transition.inputs().iter().next().unwrap(),
+            dropped.opid
+        );
+        let result = party.wallet.inspect_fascia(
+            res.psbt.clone(),
+            tampered_path.clone(),
+            Some(details.entropy),
+            MAX_FASCIA_SIZE,
+            MAX_FASCIA_BUNDLES,
+        );
+        assert_matches!(result, Err(Error::RgbInspection { details: d }) if d.contains(&undisclosed));
+        let result = inspect_fascia(
+            res.psbt.clone(),
+            tampered_path,
+            Some(details.entropy),
+            MAX_FASCIA_SIZE,
+            MAX_FASCIA_BUNDLES,
+            BitcoinNetwork::Regtest,
+        );
+        assert_matches!(result, Err(Error::RgbInspection { details: d }) if d.contains(&undisclosed));
+    }
+}
+
 /// A fascia can be inspected without a wallet: the inspection reports the same operations as the
 /// wallet one, minus what only a wallet knows (the allocations the transitions spend and which
 /// outputs are its own).
