@@ -16,7 +16,8 @@ namespace rgb_lib {
 
   [Throws=RgbLibError]
   RgbInspection inspect_fascia(string psbt, string fascia_path, u64? entropy,
-    u64 max_fascia_size, u32 max_bundles, BitcoinNetwork bitcoin_network);
+    u64 max_fascia_size, u32 max_bundles, BitcoinNetwork bitcoin_network,
+    record<string, AssetSchema>? asset_schemas);
 
   [Throws=RgbLibError]
   ConsignmentValidation validate_consignment(string consignment_path,

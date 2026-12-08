@@ -22,7 +22,9 @@ pub use inspection::{
 };
 pub(crate) use inspection::{BundleSelection, consignment_inspection};
 #[cfg(feature = "wallet")]
-pub(crate) use inspection::{bundle_info, fascia_from_file, fascia_inspection};
+pub(crate) use inspection::{
+    bundle_info, check_bundle_scripts, check_bundle_structure, fascia_from_file, fascia_inspection,
+};
 #[cfg(feature = "_validation")]
 pub use spv::{SpvProofFill, WitnessWithoutProof, fill_spv_proofs};
 #[cfg(feature = "_validation")]

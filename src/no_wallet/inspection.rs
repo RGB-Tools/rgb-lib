@@ -564,9 +564,21 @@ pub(crate) fn consignment_inspection<const TRANSFER: bool>(
 /// Without a wallet the allocations the transitions spend aren't known, so an input only reports
 /// the operation output it spends, which its bundle commits to, unless another transition of the
 /// same bundle assigns it: [`RgbInputInfo::vin`] and [`RgbInputInfo::assignment`] are `None`.
-/// Which outputs are the signer's isn't known either ([`RgbOutputInfo::is_ours`] is `None`), and
-/// the assignment types of the transitions aren't checked against the schemas of their assets,
-/// which the fascia doesn't carry.
+/// Which outputs are the signer's isn't known either ([`RgbOutputInfo::is_ours`] is `None`).
+///
+/// The fascia doesn't carry the schemas of its assets, nor their genesis, which commits to them,
+/// so the transitions are only checked against the schemas given in `asset_schemas`, by asset ID.
+/// If given, it has to hold the schema of every asset of the fascia (the ones of other assets are
+/// ignored) and the structure of the transitions is checked against them: their transition type
+/// and the types, the number of occurrences and the encoding of their metadata, global state,
+/// inputs and assignments. The asset IDs are parsed, so any form of an ID names its asset (e.g.
+/// without the `rgb:` prefix), while one that isn't an asset ID is refused with
+/// [`Error::InvalidContractId`], and so is an asset given two different schemas, by two forms of
+/// its ID. Nothing binds an asset to the given schema, so a wrong one gives a wrong verdict: it
+/// has to come from what the signer knows about the asset (e.g. its contract consignment, see
+/// [`inspect_consignment`]). The rules a schema enforces through its validation scripts (e.g. a
+/// transfer assigning the amounts it spends) need the allocations the transitions spend, so
+/// they're never checked without a wallet. If not given, none of this is checked.
 #[cfg_attr(
     feature = "wallet",
     doc = "The wallet inspection ([`crate::wallet::RgbWalletOpsOffline::inspect_fascia`]) reports \
@@ -587,9 +599,11 @@ pub fn inspect_fascia(
     max_fascia_size: u64,
     max_bundles: u32,
     bitcoin_network: BitcoinNetwork,
+    asset_schemas: Option<HashMap<String, AssetSchema>>,
 ) -> Result<RgbInspection, Error> {
     // check request data validity
     let psbt = Psbt::from_str(&psbt)?;
+    let asset_schemas = asset_schemas.map(parse_asset_schemas).transpose()?;
     let fascia = fascia_from_file(&fascia_path, max_fascia_size)?;
 
     fascia_inspection(
@@ -598,9 +612,25 @@ pub fn inspect_fascia(
         entropy,
         max_bundles,
         |contract_id, bundle, witness_tx| {
-            bundle_info(
+            // the schema of the asset, which has to be given for all the assets of the fascia if
+            // it's given for any: one left out would silently go unchecked
+            let asset_schema = asset_schemas
+                .as_ref()
+                .map(|asset_schemas| {
+                    asset_schemas
+                        .get(&contract_id)
+                        .copied()
+                        .ok_or_else(|| Error::RgbInspection {
+                            details: format!(
+                                "bundle for contract {contract_id}: the schema of the asset \
+                                 wasn't given"
+                            ),
+                        })
+                })
+                .transpose()?;
+            let operation = bundle_info(
                 contract_id,
-                None,
+                asset_schema,
                 bitcoin_network.into(),
                 bundle,
                 witness_tx,
@@ -610,9 +640,48 @@ pub fn inspect_fascia(
                 |_| None,
                 |_| None,
                 |_| None,
-            )
+            )?;
+            if let Some(asset_schema) = asset_schema {
+                check_bundle_structure(
+                    contract_id,
+                    &asset_schema.schema_rules(),
+                    bundle,
+                    witness_tx.compute_txid(),
+                )?;
+            }
+            Ok(operation)
         },
     )
+}
+
+/// Parse the asset IDs the schemas of the assets of a fascia are given by.
+///
+/// An asset ID has more than one form (e.g. with or without the `rgb:` prefix), so the schemas
+/// are looked up by parsed ID: comparing the IDs as given would ignore the schema of an asset
+/// whose ID isn't in the form the fascia reports it in, and report it as not given. For the same
+/// reason an ID that can't be parsed is refused, and so is an asset given two different schemas.
+/// The IDs are parsed in their order, so that the same map is always refused with the same error.
+fn parse_asset_schemas(
+    asset_schemas: HashMap<String, AssetSchema>,
+) -> Result<HashMap<ContractId, AssetSchema>, Error> {
+    let mut parsed = HashMap::with_capacity(asset_schemas.len());
+    for (asset_id, asset_schema) in BTreeMap::from_iter(asset_schemas) {
+        let contract_id =
+            ContractId::from_str(&asset_id).map_err(|_| Error::InvalidContractId {
+                contract_id: asset_id.clone(),
+            })?;
+        if let Some(other_schema) = parsed.insert(contract_id, asset_schema)
+            && other_schema != asset_schema
+        {
+            return Err(Error::RgbInspection {
+                details: format!(
+                    "asset {contract_id} is given both the {other_schema} and the {asset_schema} \
+                     schemas"
+                ),
+            });
+        }
+    }
+    Ok(parsed)
 }
 
 /// Read the fascia the inspection is given the path of, refusing a file larger than the given size
@@ -1068,6 +1137,120 @@ fn bundle_output(
     Some((OutPoint::new(txid, seal.vout.into_u32()), assignment))
 }
 
+/// Check the structure of the transitions of a bundle against the given schema rules, which have
+/// to be the ones of the schema of their asset: their transition type and the types, the number of
+/// occurrences and the encoding of their metadata, global state, inputs and assignments.
+///
+/// Nothing but the transitions is needed, so this is also checked for a fascia inspected without
+/// a wallet, when the schema of the asset is given. The rules the schema enforces through its
+/// validation scripts (e.g. a transfer assigning the amounts it spends) are not checked: the
+/// returned proofs of the structure of the transitions, in the order of the bundle, are what
+/// allows to run them, see
+#[cfg_attr(feature = "wallet", doc = "[`check_bundle_scripts`].")]
+#[cfg_attr(
+    not(feature = "wallet"),
+    doc = "`check_bundle_scripts`, available with the `wallet` feature."
+)]
+pub(crate) fn check_bundle_structure<'a>(
+    contract_id: ContractId,
+    schema_rules: &'a SchemaRules,
+    bundle: &'a TransitionBundle,
+    witness_txid: Txid,
+) -> Result<Vec<StructurallyValid<'a>>, Error> {
+    let bundle_id = bundle.bundle_id();
+    bundle
+        .known_transitions
+        .iter()
+        .map(|KnownTransition { opid, transition }| {
+            schema_rules
+                .validate_structure(OrdOpRef::Transition(transition, witness_txid, bundle_id))
+                .map_err(|e| schema_rules_error(contract_id, *opid, schema_rules, e))
+        })
+        .collect()
+}
+
+/// Run the validation scripts of the given schema rules, which have to be the ones of the schema
+/// of their asset, on the transitions of a bundle, given the function resolving an input to the
+/// state it spends (an input spending another transition of the bundle is resolved by the bundle
+/// itself).
+///
+/// Scripts rely on the structure of the transitions, so they're run on the proofs
+/// [`check_bundle_structure`] returned for the bundle with the same schema rules. The scripts of
+/// the supported schemas only read the transition and the state it spends, never the state of
+/// the contract, so they're run against an empty one. The claims they push (the lock of a BFA
+/// mint) are not confirmed, as that takes the chain the bridge of the asset lives on.
+#[cfg(feature = "wallet")]
+pub(crate) fn check_bundle_scripts(
+    contract_id: ContractId,
+    schema_rules: &SchemaRules,
+    bundle: &TransitionBundle,
+    structures: &[StructurallyValid<'_>],
+    mut spent_state: impl FnMut(RgbOpout) -> Option<RevealedState>,
+) -> Result<(), Error> {
+    let bundle_transitions: HashMap<OpId, &Transition> = bundle
+        .known_transitions
+        .iter()
+        .map(|KnownTransition { opid, transition }| (*opid, transition))
+        .collect();
+    let contract_state = Rc::new(RefCell::new(FilteredContractState::init((
+        schema_rules.schema(),
+        contract_id,
+    ))));
+    for (KnownTransition { opid, transition }, structure) in
+        bundle.known_transitions.iter().zip(structures)
+    {
+        // the state the transition spends, by assignment type and in the order of its inputs,
+        // which is how the validation gives it to scripts
+        let mut prev_state = BTreeMap::<AssignmentType, Vec<RevealedState>>::new();
+        for opout in transition.inputs() {
+            let state = bundle_transitions
+                .get(&opout.op)
+                .and_then(|transition| transition.assignments.get(&opout.ty))
+                .and_then(|assigns| state_at(assigns, opout.no))
+                .or_else(|| spent_state(opout))
+                .ok_or_else(|| Error::RgbInspection {
+                    details: format!("bundle for contract {contract_id}: unknown input {opout}"),
+                })?;
+            prev_state.entry(opout.ty).or_default().push(state);
+        }
+        structure
+            .validate_script(contract_state.clone(), &prev_state)
+            .map_err(|e| schema_rules_error(contract_id, *opid, schema_rules, e))?;
+    }
+    Ok(())
+}
+
+/// The state of the assignment at the given index of the given typed assignments.
+#[cfg(feature = "wallet")]
+fn state_at(typed_assigns: &TypedAssigns<GraphSeal>, no: u16) -> Option<RevealedState> {
+    let no = no as usize;
+    match typed_assigns {
+        TypedAssigns::Declarative(assigns) => assigns.get(no).map(|a| a.state.state_data()),
+        TypedAssigns::Fungible(assigns) => assigns.get(no).map(|a| a.state.state_data()),
+        TypedAssigns::Structured(assigns) => assigns.get(no).map(|a| a.state.state_data()),
+    }
+}
+
+/// The error of a transition of a bundle that doesn't follow the given schema rules.
+fn schema_rules_error(
+    contract_id: ContractId,
+    opid: OpId,
+    schema_rules: &SchemaRules,
+    error: ValidationError,
+) -> Error {
+    let failure = match error {
+        ValidationError::InvalidConsignment(failure) => failure.to_string(),
+        error => error.to_string(),
+    };
+    Error::RgbInspection {
+        details: format!(
+            "bundle for contract {contract_id}: transition {opid} doesn't follow the {} schema: \
+             {failure}",
+            schema_rules.schema().name
+        ),
+    }
+}
+
 /// Build the inspection details of a transition, given its witness TXID, its already resolved
 /// inputs, the function telling if an output seal is ours and whether it's a terminal operation.
 fn transition_info(
@@ -1197,8 +1380,8 @@ fn transition_info(
 ///
 /// Assignment types rgb-lib can't represent are rejected, telling apart the ones defined by the
 /// schema but not supported yet from the ones unknown to it. Without the schema, which a fascia
-/// inspected without a wallet doesn't carry, the assignment types are only checked to be ones
-/// rgb-lib can represent, not to be allowed by the schema of the asset.
+/// inspected without a wallet doesn't carry and may not be given, the assignment types are only
+/// checked to be ones rgb-lib can represent, not to be allowed by the schema of the asset.
 fn outputs_info<Id: SealTxid>(
     context: &str,
     asset_schema: Option<AssetSchema>,
@@ -1278,6 +1461,7 @@ mod tests {
                 u64::MAX,
                 1,
                 BitcoinNetwork::Regtest,
+                None,
             )
         };
 
@@ -1297,6 +1481,69 @@ mod tests {
         let file_path = file.path().to_string_lossy().to_string();
         let result = inspect(PSBT, &file_path);
         assert!(matches!(result, Err(Error::InvalidFilePath { file_path: f }) if f == file_path));
+    }
+
+    #[test]
+    fn parse_asset_schemas_ids() {
+        let contract_id = ContractId::from_byte_array([1; 32]);
+        let other_contract_id = ContractId::from_byte_array([2; 32]);
+        let asset_id = contract_id.to_string();
+        let asset_id_no_prefix = asset_id.strip_prefix("rgb:").unwrap().to_string();
+
+        // an asset ID names its asset in any of its forms
+        for id in [&asset_id, &asset_id_no_prefix] {
+            let parsed = parse_asset_schemas(HashMap::from([
+                (id.clone(), AssetSchema::Nia),
+                (other_contract_id.to_string(), AssetSchema::Uda),
+            ]))
+            .unwrap();
+            assert_eq!(
+                parsed,
+                HashMap::from([
+                    (contract_id, AssetSchema::Nia),
+                    (other_contract_id, AssetSchema::Uda),
+                ])
+            );
+        }
+
+        // the same asset can be given twice, as long as with the same schema
+        let parsed = parse_asset_schemas(HashMap::from([
+            (asset_id.clone(), AssetSchema::Nia),
+            (asset_id_no_prefix.clone(), AssetSchema::Nia),
+        ]))
+        .unwrap();
+        assert_eq!(parsed, HashMap::from([(contract_id, AssetSchema::Nia)]));
+        // with two schemas it's refused, naming them in the order of the IDs they're given by
+        assert!(asset_id_no_prefix < asset_id);
+        for (schema, schema_no_prefix) in [
+            (AssetSchema::Nia, AssetSchema::Cfa),
+            (AssetSchema::Cfa, AssetSchema::Nia),
+        ] {
+            let result = parse_asset_schemas(HashMap::from([
+                (asset_id.clone(), schema),
+                (asset_id_no_prefix.clone(), schema_no_prefix),
+            ]));
+            assert_matches!(
+                result,
+                Err(Error::RgbInspection { details })
+                    if details == format!(
+                        "asset {asset_id} is given both the {schema_no_prefix} and the {schema} \
+                         schemas"
+                    )
+            );
+        }
+
+        // an ID that isn't an asset ID is refused, also along with valid ones: the first one in
+        // the order of the IDs
+        let result = parse_asset_schemas(HashMap::from([
+            (asset_id, AssetSchema::Nia),
+            (s!("not an asset ID"), AssetSchema::Nia),
+            (s!("neither is this"), AssetSchema::Nia),
+        ]));
+        assert_matches!(
+            result,
+            Err(Error::InvalidContractId { contract_id }) if contract_id == "neither is this"
+        );
     }
 
     #[test]

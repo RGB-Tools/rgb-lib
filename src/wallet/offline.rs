@@ -3434,8 +3434,10 @@ pub trait WalletOffline: WalletBackup {
             entropy,
             max_bundles,
             |contract_id, bundle, witness_tx| {
-                // collect the RGB inputs allocated in stock to the spent outputs
+                // collect the RGB inputs allocated in stock to the spent outputs, along with the
+                // state they carry, which the validation scripts of the schema read
                 let mut stock_inputs = HashMap::new();
+                let mut stock_states = HashMap::new();
                 if let Ok(ass_map) =
                     stock.contract_assignments_for(contract_id, prev_outputs.iter().copied())
                 {
@@ -3444,6 +3446,12 @@ pub trait WalletOffline: WalletBackup {
                         for (opout, state) in opout_state_map {
                             let assignment = Assignment::from_opout_and_state(opout, &state);
                             stock_inputs.insert(opout, (outpoint, assignment));
+                            let state = match state {
+                                AllocatedState::Void => RevealedState::Void,
+                                AllocatedState::Amount(value) => RevealedState::Fungible(value),
+                                AllocatedState::Data(data) => RevealedState::Structured(data),
+                            };
+                            stock_states.insert(opout, state);
                         }
                     }
                 }
@@ -3496,6 +3504,20 @@ pub trait WalletOffline: WalletBackup {
                         ),
                     });
                 }
+
+                // safety check: ensure the transitions follow the rules of the schema of the
+                // asset, as an operation breaking them would close the seals of the spent
+                // allocations over transitions no one accepts
+                let schema_rules = asset_schema.schema_rules();
+                let structures = check_bundle_structure(
+                    contract_id,
+                    &schema_rules,
+                    bundle,
+                    witness_tx.compute_txid(),
+                )?;
+                check_bundle_scripts(contract_id, &schema_rules, bundle, &structures, |opout| {
+                    stock_states.get(&opout).cloned()
+                })?;
 
                 Ok(operation)
             },
@@ -3876,11 +3898,14 @@ pub trait RgbWalletOpsOffline: WalletOffline + WalletBackup {
     /// what only the wallet knows: the PSBT inputs are checked to all be the wallet's, the
     /// allocations the transitions spend are resolved from the wallet (an input that isn't
     /// allocated in it, or that the bundle doesn't spend, is an error) and the outputs report
-    /// whether they are the wallet's. The assignment types of the transitions are also checked
-    /// against the schemas of their assets, which the wallet has the genesis of. As there, a
-    /// fascia file larger than `max_fascia_size` bytes is refused with [`Error::FileTooLarge`]
-    /// before being decoded, and a fascia with more than `max_bundles` bundles before inspecting
-    /// them.
+    /// whether they are the wallet's. The transitions are also checked against the rules of the
+    /// schemas of their assets, which the wallet has the genesis of: both their structure, as
+    /// there when the schemas are given, and the validation scripts of the schemas, run on the
+    /// allocations the transitions spend (e.g. a transfer has to assign the amounts it spends),
+    /// so that an operation its recipients would refuse isn't signed. The claims a script
+    /// pushes (the lock of a BFA mint) are not confirmed. As there, a fascia file larger than
+    /// `max_fascia_size` bytes is refused with [`Error::FileTooLarge`] before being decoded, and
+    /// a fascia with more than `max_bundles` bundles before inspecting them.
     fn inspect_fascia(
         &self,
         psbt: String,

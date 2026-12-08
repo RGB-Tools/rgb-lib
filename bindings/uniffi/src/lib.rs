@@ -1474,6 +1474,7 @@ fn inspect_fascia(
     max_fascia_size: u64,
     max_bundles: u32,
     bitcoin_network: BitcoinNetwork,
+    asset_schemas: Option<HashMap<String, AssetSchema>>,
 ) -> Result<RgbInspection, RgbLibError> {
     rgb_lib::no_wallet::inspect_fascia(
         psbt,
@@ -1482,6 +1483,7 @@ fn inspect_fascia(
         max_fascia_size,
         max_bundles,
         bitcoin_network,
+        asset_schemas,
     )
     .map(|i| i.into())
 }

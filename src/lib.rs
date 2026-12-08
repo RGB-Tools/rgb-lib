@@ -275,6 +275,7 @@ use std::{
     hash::Hash,
     io::Write,
     panic,
+    rc::Rc,
     sync::{Arc, LazyLock, Mutex},
 };
 // also needed without the wallet, to fill in the SPV proofs a consignment is missing
@@ -398,7 +399,8 @@ use rgbstd::indexers::esplora_blocking::esplora_client::{
 use rgbstd::persistence::LegacyFsStore;
 #[cfg(feature = "wallet")]
 use rgbstd::{
-    Allocation, BundleId, Identity, OutputSeal, OwnedFraction, RevealedData, TokenIndex, Vout,
+    Allocation, BundleId, ExposedState as _, Identity, OutputSeal, OwnedFraction, RevealedData,
+    RevealedState, TokenIndex, Vout,
     containers::{Contract, SealWitness},
     contract::{
         AllocatedState, ContractBuilder, ContractData, FilteredContractState, LinkError,
@@ -417,6 +419,7 @@ use rgbstd::{
     },
     txout::ExplicitSeal,
     validation::{SchemaDefinition, WitnessOrdProvider},
+    vm::ContractStateEvolve as _,
 };
 use rgbstd::{
     Amount, Assignments, ExposedSeal, GlobalStateType, KnownTransition, Layer1, Operation as _,
@@ -444,7 +447,11 @@ use rgbstd::{
         RejectListLocation, RejectListUrl, TokenData, UnicodeTicker,
     },
     txout::{BlindSeal, SealTxid, TxPtr, TxoSeal},
-    validation::{DbcProof, OpsDag, SchemaRules, ValidationConfig, ValidationError, Warning},
+    validation::{
+        DbcProof, OpsDag, SchemaRules, StructurallyValid, ValidationConfig, ValidationError,
+        Warning,
+    },
+    vm::OrdOpRef,
 };
 #[cfg(test)]
 use rgbstd::{Assign, VoidState, assignments::AssignVec};
@@ -547,7 +554,7 @@ use crate::no_wallet::{EvmRejectList, EvmRejectListEntry};
 #[cfg(feature = "wallet")]
 use crate::no_wallet::{
     Outpoint, RgbBridgeLocationInfo, RgbRejectListInfo, beneficiary_from_script_buf, bundle_info,
-    fascia_from_file, fascia_inspection, read_fascia,
+    check_bundle_scripts, check_bundle_structure, fascia_from_file, fascia_inspection, read_fascia,
 };
 #[cfg(any(feature = "wallet", feature = "_validation"))]
 use crate::utils::atomic_write_with;

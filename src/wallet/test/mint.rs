@@ -34,6 +34,37 @@ fn lock_mint(
     bridge_funds_in(&bridge_contract.address, AMOUNT, &mint_lock_id(res));
 }
 
+// the types of the transitions of the send the party would make of the BFA asset, as inspected
+// both with its wallet and without one, which check them against the schema rules
+#[cfg(feature = "electrum")]
+fn inspect_send_schema_rules(
+    party: &mut SinglesigParty,
+    asset_id: &str,
+    recipient_map: &HashMap<String, Vec<Recipient>>,
+) -> Vec<TypeOfTransition> {
+    let res = party
+        .wallet
+        .send_begin(
+            party.online,
+            recipient_map.clone(),
+            false,
+            FEE_RATE,
+            MIN_CONFIRMATIONS,
+            default_send_expiration(),
+            Some(PROXY_ENDPOINT.clone()),
+            true,
+        )
+        .unwrap();
+    inspect_schema_rules(
+        party,
+        &res.psbt,
+        &res.details.fascia_path,
+        res.details.entropy,
+        asset_id,
+        AssetSchema::Bfa,
+    )
+}
+
 #[cfg(feature = "electrum")]
 #[test]
 #[parallel]
@@ -116,6 +147,17 @@ fn success() {
     assert_eq!(mint_transitions.len(), 1);
     assert_eq!(mint_transitions[0].opid, res.details.opid);
     let mint_metadata = mint_transitions[0].metadata.clone();
+    // the mint follows the schema rules, which the inspection without a wallet checks as well,
+    // given the schema: its script reads the amount it mints and pushes the claim of its lock
+    let transition_types = inspect_schema_rules(
+        &party,
+        &res.psbt,
+        &res.details.fascia_path,
+        res.details.entropy,
+        &asset.asset_id,
+        AssetSchema::Bfa,
+    );
+    assert_eq!(transition_types, vec![TypeOfTransition::Mint]);
     let bak_info_after = party.db_backup_info();
     assert!(bak_info_after.last_operation_timestamp > bak_info_before.last_operation_timestamp);
     party.show_unspent_colorings("after mint");
@@ -259,6 +301,9 @@ fn success() {
             encryption: Encryption::Optional,
         }],
     )]);
+    // the transfer of the minted asset follows the schema rules
+    let transition_types = inspect_send_schema_rules(&mut party, &asset.asset_id, &recipient_map);
+    assert_eq!(transition_types, vec![TypeOfTransition::Transfer]);
     let txid = party.send_retry(&recipient_map);
     assert!(!txid.is_empty());
     party.show_unspent_colorings("after send");
@@ -2413,6 +2458,14 @@ fn send_mint_right() {
             ),
         ],
     )]);
+    // the propagation of the mint rights follows the schema rules
+    let transition_types = inspect_send_schema_rules(&mut party, &asset.asset_id, &recipient_map);
+    assert!(!transition_types.is_empty());
+    assert!(
+        transition_types
+            .iter()
+            .all(|t| *t == TypeOfTransition::Propagate)
+    );
     // no blocks until the transfers have been checked in status WaitingConfirmations
     let guard = stop_mining();
     let txid = party.send_retry(&recipient_map);

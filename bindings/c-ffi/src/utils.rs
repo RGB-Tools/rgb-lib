@@ -609,6 +609,7 @@ pub(crate) fn inspect_fascia(
     max_fascia_size: *const c_char,
     max_bundles: *const c_char,
     bitcoin_network: *const c_char,
+    asset_schemas: *const c_char,
 ) -> Result<String, Error> {
     let psbt = ptr_to_string(psbt);
     let fascia_path = ptr_to_string(fascia_path);
@@ -616,6 +617,11 @@ pub(crate) fn inspect_fascia(
     let max_fascia_size = ptr_to_num(max_fascia_size)?;
     let max_bundles = ptr_to_num(max_bundles)?;
     let bitcoin_network = BitcoinNetwork::from_str(&ptr_to_string(bitcoin_network))?;
+    let asset_schemas: Option<HashMap<String, AssetSchema>> =
+        match convert_optional_string(asset_schemas) {
+            Some(json) => Some(serde_json::from_str(&json)?),
+            None => None,
+        };
     let res = rgb_lib::no_wallet::inspect_fascia(
         psbt,
         fascia_path,
@@ -623,6 +629,7 @@ pub(crate) fn inspect_fascia(
         max_fascia_size,
         max_bundles,
         bitcoin_network,
+        asset_schemas,
     )?;
     Ok(serde_json::to_string(&res)?)
 }

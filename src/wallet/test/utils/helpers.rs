@@ -487,6 +487,81 @@ pub(crate) fn input_vin(input: &RgbInputInfo) -> u32 {
     input.vin.expect("input vin should be resolved")
 }
 
+/// The transitions in the fascia of an operation on the asset with the given schema, sorted by
+/// type, as reported both by the inspection of the wallet of `party`, which checks the transitions
+/// against the schema and runs its scripts on what they spend, and by the wallet-less one given
+/// the schema, which checks their structure: both have to accept the fascia and to report the
+/// same transitions, with the same assignments in output. The returned ones are the wallet's.
+#[cfg(feature = "electrum")]
+pub(crate) fn inspect_schema_rules_transitions(
+    party: &SinglesigParty,
+    psbt: &str,
+    fascia_path: &str,
+    entropy: u64,
+    asset_id: &str,
+    asset_schema: AssetSchema,
+) -> Vec<RgbTransitionInfo> {
+    let wallet_inspection = party
+        .wallet
+        .inspect_fascia(
+            psbt.to_string(),
+            fascia_path.to_string(),
+            Some(entropy),
+            MAX_FASCIA_SIZE,
+            MAX_FASCIA_BUNDLES,
+        )
+        .unwrap();
+    let inspection = inspect_fascia(
+        psbt.to_string(),
+        fascia_path.to_string(),
+        Some(entropy),
+        MAX_FASCIA_SIZE,
+        MAX_FASCIA_BUNDLES,
+        BitcoinNetwork::Regtest,
+        Some(HashMap::from([(asset_id.to_string(), asset_schema)])),
+    )
+    .unwrap();
+    let transitions = |inspection: RgbInspection| {
+        assert_eq!(inspection.operations.len(), 1);
+        let operation = inspection.operations.into_iter().next().unwrap();
+        assert_eq!(operation.asset_id, asset_id);
+        let mut transitions = operation.transitions;
+        transitions.sort_by_key(|t| (t.r#type as u8, t.opid.clone()));
+        transitions
+    };
+    let summary = |transitions: &[RgbTransitionInfo]| -> Vec<_> {
+        transitions
+            .iter()
+            .map(|t| {
+                let assignments: Vec<_> = t.outputs.iter().map(|o| o.assignment.clone()).collect();
+                (t.r#type, t.opid.clone(), assignments)
+            })
+            .collect()
+    };
+    let wallet_transitions = transitions(wallet_inspection);
+    assert_eq!(
+        summary(&wallet_transitions),
+        summary(&transitions(inspection))
+    );
+    wallet_transitions
+}
+
+/// The types of the transitions [`inspect_schema_rules_transitions`] returns.
+#[cfg(feature = "electrum")]
+pub(crate) fn inspect_schema_rules(
+    party: &SinglesigParty,
+    psbt: &str,
+    fascia_path: &str,
+    entropy: u64,
+    asset_id: &str,
+    asset_schema: AssetSchema,
+) -> Vec<TypeOfTransition> {
+    inspect_schema_rules_transitions(party, psbt, fascia_path, entropy, asset_id, asset_schema)
+        .into_iter()
+        .map(|t| t.r#type)
+        .collect()
+}
+
 /// A recipient of the given `assignment` paying the blind receive described by `receive_data`,
 /// with optional encryption and the default transport endpoints.
 #[cfg(feature = "electrum")]

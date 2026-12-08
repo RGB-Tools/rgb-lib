@@ -405,6 +405,7 @@ pub extern "C" fn rgblib_inspect_fascia(
     max_fascia_size: *const c_char,
     max_bundles: *const c_char,
     bitcoin_network: *const c_char,
+    asset_schemas: *const c_char,
 ) -> CResultString {
     inspect_fascia(
         psbt,
@@ -413,6 +414,7 @@ pub extern "C" fn rgblib_inspect_fascia(
         max_fascia_size,
         max_bundles,
         bitcoin_network,
+        asset_schemas,
     )
     .into()
 }

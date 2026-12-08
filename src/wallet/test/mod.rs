@@ -31,10 +31,13 @@ use biscuit_auth::{KeyPair, builder::date, macros::*};
 use once_cell::sync::Lazy;
 #[cfg(feature = "electrum")]
 use regex::RegexSet;
-#[cfg(feature = "electrum")]
-use rgbstd::stl::{EmbeddedMedia as RgbEmbeddedMedia, ProofOfReserves as RgbProofOfReserves};
 #[cfg(feature = "_online")]
 use rgbstd::{Assign, RevealedValue, TypedAssigns};
+#[cfg(feature = "electrum")]
+use rgbstd::{
+    rgbcore::commit_verify::mpc::MerkleBlock,
+    stl::{EmbeddedMedia as RgbEmbeddedMedia, ProofOfReserves as RgbProofOfReserves},
+};
 use serde_json::Value;
 use serial_test::parallel;
 #[cfg(feature = "_online")]
