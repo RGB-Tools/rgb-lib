@@ -776,12 +776,34 @@ pub(crate) fn esplora_config(indexer_url: &str) -> EsploraBuilder {
 ///   conflict with one that is
 ///
 /// If the asset has a reject list, the operations the consignment proves (its terminal operations,
-/// the ones nothing in the consignment builds on, e.g. the last transfer or a burn) are checked
-/// against it, inputs and outputs: an [`Error::ConsignmentRejected`] is returned if any of them has
-/// a rejected opout along its history, unless an allowed one shields it (an allowed output doesn't
-/// shield the inputs of its own operation, which are checked on their own). A wallet receiving a
-/// transfer checks the assignments it receives instead. A reject list kept by an EVM contract is
-/// read through the EVM RPC URL configured for its chain ID in `evm_rpc_urls`.
+/// the transitions nothing in the consignment builds on, e.g. the last transfer or a burn) are
+/// checked against it, inputs and outputs: an [`Error::ConsignmentRejected`] is returned if any of
+/// them has a rejected opout along its history, unless an allowed one shields it (an allowed
+/// output doesn't shield the inputs of its own operation, which are checked on their own). A
+/// wallet receiving a transfer checks the assignments it receives instead. A reject list kept by
+/// an EVM contract is read through the EVM RPC URL configured for its chain ID in `evm_rpc_urls`.
+///
+/// <div class="warning">
+///
+/// Passing the reject list check doesn't mean that every allocation the consignment reveals has
+/// passed it.
+///
+/// Only the terminal operations and their history are checked, and which operations are terminal
+/// is up to who builds the consignment: an operation isn't terminal anymore once a bundle of the
+/// consignment spends any of its outputs (e.g. its change). An output it leaves unspent (e.g. the
+/// one paying a recipient) is then covered in part at most:
+/// - the output is never checked itself, so a reject list entry for it goes unnoticed
+/// - its history is only walked from the terminal operations descending from its operation, so a
+///   rejected opout along it goes unnoticed if an allowed opout lies on each path between them
+/// - its history isn't walked at all if no terminal operation descends from its operation, e.g.
+///   when the change is spent by a concealed transition, in place of which nothing is checked
+///
+/// To rely on this check for a given allocation, make sure the inspection of the validated
+/// consignment (see [`ValidationOptions::inspect`]) reports it as terminal (see
+/// [`RgbOutputInfo::is_terminal`]). This limit is tracked in
+/// <https://github.com/RGB-Tools/rgb-lib/issues/162>.
+///
+/// </div>
 #[cfg(feature = "_validation")]
 pub fn validate_consignment(
     consignment_path: &str,
@@ -832,11 +854,12 @@ pub fn validate_consignment(
 )]
 /// the [`ValidationOptions::offchain_txid`] is taken from the consignment, as it may not have been
 /// broadcast yet, and the terminal operations are checked against the asset's reject list (if
-/// any). When `safe_height` is provided, witnesses mined above it (including unconfirmed ones) are
-/// reported in a warning, and when [`ValidationOptions::inspect`] is provided, the inspection of
-/// the validated consignment is reported as well. The same trust assumptions apply, with the
-/// provided resolvers trusted in place of the indexer, the EVM RPC endpoints and the reject list
-/// server.
+/// any), which doesn't cover every allocation the consignment reveals (see
+/// [`RgbOutputInfo::is_terminal`]). When `safe_height` is provided, witnesses mined above it
+/// (including unconfirmed ones) are reported in a warning, and when [`ValidationOptions::inspect`]
+/// is provided, the inspection of the validated consignment is reported as well. The same trust
+/// assumptions apply, with the provided resolvers trusted in place of the indexer, the EVM RPC
+/// endpoints and the reject list server.
 ///
 /// The claim resolver is only needed if the consignment has claims, and the reject
 /// list resolver if the asset has a reject list: an [`Error::NoClaimResolver`] or an
@@ -1492,14 +1515,28 @@ pub(crate) fn genesis_reject_list_source_validated(
 }
 
 /// The opouts the reject list check of a consignment starts from: the inputs and the outputs of
-/// its terminal operations, the ones nothing in the consignment builds on (for a transfer, the
-/// last transition; for a burn, the burn itself, whose inputs are checked even if it has no
-/// output).
+/// its terminal operations, the transitions nothing in the consignment builds on (for a transfer,
+/// the last transition; for a burn, the burn itself, whose inputs are checked even if it has no
+/// output). The genesis is never one, even if nothing spends its outputs.
 ///
 /// The inputs are checked on their own, so that an allowed output can't shield the history of the
 /// operation producing it: what the consignment proves is the operation as a whole. Unspent
 /// outputs of other operations, e.g. the change of an earlier transfer, are revealed by the
 /// consignment but not proven by it, so they are never checked.
+///
+/// Known limit: which operations are terminal is up to who builds the consignment, as spending
+/// any output of an operation in it makes the operation non-terminal, even when the spending
+/// transition is concealed (its inputs count as spent, but nothing is checked in its place).
+///
+/// An output of a non-terminal operation is only checked itself when an operation the walk
+/// reaches spends it (as an origin, or in `history_rejected`), so the unspent ones never are.
+/// Their history, the one of their operation, is only walked if a terminal operation descends
+/// from the operation through known transitions, along a path with no allowed opout.
+///
+/// So it's not checked when every such path has an allowed opout, nor when there's no such path
+/// at all. The latter happens when all the spent outputs of the operation are spent by concealed
+/// transitions, or by known ones that are non-terminal in the same way. See
+/// <https://github.com/RGB-Tools/rgb-lib/issues/162>.
 pub(crate) fn reject_check_origins<const TRANSFER: bool>(
     consignment: &Consignment<TRANSFER>,
 ) -> HashSet<RgbOpout> {

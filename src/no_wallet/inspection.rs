@@ -67,9 +67,18 @@ pub struct RgbOutputInfo {
     pub recipient_id: Option<String>,
     /// Whether this output belongs to the wallet (`None` when inspecting without a wallet)
     pub is_ours: Option<bool>,
-    /// Whether this output belongs to a terminal operation of the consignment, one nothing in the
-    /// consignment builds on, so to what the consignment proves rather than to its history (`None`
-    /// when not inspecting a consignment)
+    /// Whether this output belongs to a terminal operation of the consignment, a transition
+    /// nothing in the consignment builds on, so to what the consignment proves rather than to its
+    /// history (`None` when not inspecting a consignment). The genesis is never one, so its
+    /// outputs are not reported as terminal even if nothing in the consignment spends them.
+    ///
+    /// Which operations are terminal is up to who builds the consignment: an operation isn't
+    /// terminal anymore once a bundle of the consignment spends any of its outputs, even when the
+    /// spending transition is concealed. The wallet-less validation only checks the terminal
+    /// operations and their history against the asset's reject list, so an unspent output that
+    /// isn't reported as terminal hasn't been checked against it itself, and its history may not
+    /// have been either. This limit is tracked in
+    /// <https://github.com/RGB-Tools/rgb-lib/issues/162>
     pub is_terminal: Option<bool>,
 }
 
@@ -316,8 +325,12 @@ pub struct ConsignmentInspection {
 pub enum BundleFilter {
     /// All the consignment bundles
     All,
-    /// The bundles holding a terminal operation of the consignment, one nothing in the consignment
-    /// builds on (e.g. the last transfer or a burn)
+    /// The bundles holding a terminal operation of the consignment, a transition nothing in the
+    /// consignment builds on (e.g. the last transfer or a burn).
+    ///
+    /// Which operations are terminal is up to who builds the consignment (see
+    /// [`RgbOutputInfo::is_terminal`]), so a bundle that isn't selected may still hold unspent
+    /// allocations, including the ones paying a recipient
     Terminals,
     /// The bundle committed by the witness transaction with the given TXID
     Witness(String),
