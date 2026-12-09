@@ -9272,10 +9272,11 @@ pub trait RgbWalletOpsOnline: RgbWalletOpsOffline + WalletOnline {
     /// sender proxy's clock as well (a fixed clock skew margin is added), as the proxy may release
     /// its TX until then.
     ///
-    /// If refreshing the transfer fails, the error is returned until the transfer has expired:
-    /// e.g. a receive whose TX the wallet's node refuses for its fee ([`Error::MinFeeNotMet`],
-    /// [`Error::MaxFeeExceeded`]) can't be failed before then, as the TX may still be broadcast
-    /// elsewhere.
+    /// If refreshing the transfer fails, the error is returned and the transfer is not failed
+    /// until it has expired, as the error could be transient. This includes a receive whose TX the
+    /// wallet's node refuses for its fee ([`Error::MinFeeNotMet`], [`Error::MaxFeeExceeded`]), as
+    /// the TX may still be broadcast elsewhere. The same fee errors don't prevent failing an
+    /// outgoing transfer.
     ///
     /// A mint, either sent and not ended yet or received and checked (see
     /// [`get_received_mint`](RgbWalletOpsOffline::get_received_mint)), doesn't expire by a
