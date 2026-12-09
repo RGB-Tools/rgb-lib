@@ -130,7 +130,7 @@ services:
     depends_on:
       - bitcoind_signet_custom
   rgb-multisig-hub:
-    image: ghcr.io/rgb-tools/rgb-multisig-hub:0.1.2
+    image: ghcr.io/rgb-tools/rgb-multisig-hub:0.1.3
     ports:
       - 8141:3001
     volumes:
