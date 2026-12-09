@@ -6522,6 +6522,40 @@ pub trait WalletOnline: WalletOffline {
                 let asset_input_opouts = asset_opouts.keys().cloned().collect();
                 let to_reject = rejected_opouts(&ops_dag, reject_list, &asset_input_opouts)?;
                 if !to_reject.is_empty() {
+                    // increasing the need by rejected amounts is only safe if the remaining
+                    // holdings can cover the original need; count all spendable allocations,
+                    // including ones not yet selected, excluding this and earlier rejections
+                    let input_unspents = self.get_input_unspents(&unspents)?;
+                    let outpoints = input_unspents
+                        .iter()
+                        .filter(|u| {
+                            u.rgb_allocations.iter().any(|a| {
+                                a.asset_id.as_ref() == Some(asset_id) && a.status.settled()
+                            })
+                        })
+                        .map(|u| OutPoint::from(u.utxo.clone()));
+                    let mut available = AssignmentsCollection::default();
+                    // a seal referring to the witness transaction resolves at every non-archived
+                    // witness of its bundle, so distinct UTXOs can expose the same opout
+                    let mut seen = HashSet::new();
+                    for (_, states) in stock
+                        .contract_assignments_for(transfer_info.asset_info.contract_id, outpoints)?
+                    {
+                        for (opout, state) in states {
+                            if !rejected.contains(&opout)
+                                && !to_reject.contains(&opout)
+                                && seen.insert(opout)
+                            {
+                                available.add_opout_state(&opout, &state);
+                            }
+                        }
+                    }
+                    if !available.enough(&transfer_info.original_assignments_needed) {
+                        return Err(Error::InsufficientAssignments {
+                            asset_id: asset_id.clone(),
+                            available,
+                        });
+                    }
                     warn!(
                         self.logger(),
                         "Found {} rejected input opout(s), retrying transfer",
@@ -7794,6 +7828,9 @@ pub trait WalletOnline: WalletOffline {
             self.check_schema_support(&schema)?;
 
             let mut original_assignments_needed = AssignmentsCollection::default();
+            // fungible and inflation amounts are combined deliberately: for IFA they share the
+            // max supply, so a combined total above u64::MAX can never be covered
+            let mut total_recipient_amount = 0u64;
             for recipient in recipients {
                 // a proxy recipient posts its ACK to (and gets the signed TX from) the sender
                 // proxy, so one is needed
@@ -7833,6 +7870,13 @@ pub trait WalletOnline: WalletOffline {
                     return Err(Error::InvalidRecipientData {
                         details: s!("the link right can only be sent to a single recipient"),
                     });
+                }
+                if let Some(amount) = recipient.assignment.amount() {
+                    total_recipient_amount = total_recipient_amount
+                        .checked_add(amount)
+                        .ok_or_else(|| Error::InvalidRecipientData {
+                            details: s!("total recipient amount exceeds u64::MAX"),
+                        })?;
                 }
                 recipient
                     .assignment

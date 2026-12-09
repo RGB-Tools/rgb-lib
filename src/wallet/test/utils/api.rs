@@ -515,9 +515,12 @@ pub(crate) trait OfflineSigParty {
         opouts
     }
 
-    /// opouts of the asset on each unspent UTXO hosting any, in the order inputs are selected from
+    /// opouts and states of the asset on each unspent UTXO hosting any, in input selection order
     #[cfg(feature = "electrum")]
-    fn extract_opouts_by_utxo(&self, asset_id: &str) -> Vec<(OutPoint, Vec<Opout>)> {
+    fn extract_opouts_by_utxo(
+        &self,
+        asset_id: &str,
+    ) -> Vec<(OutPoint, Vec<(Opout, AllocatedState)>)> {
         let contract_id = ContractId::from_str(asset_id).unwrap();
         let txn = self.wlt().database().begin_transaction().unwrap();
         let unspent_txos = txn.get_unspent_txos(vec![]).unwrap();
@@ -530,7 +533,7 @@ pub(crate) trait OfflineSigParty {
                 .contract_assignments_for(contract_id, [outpoint])
                 .unwrap()
             {
-                opouts.extend(opout_state_map.into_keys());
+                opouts.extend(opout_state_map);
             }
             if !opouts.is_empty() {
                 opouts_by_utxo.push((outpoint, opouts));

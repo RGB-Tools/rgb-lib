@@ -15575,3 +15575,115 @@ fn send_post_error_unreachable_not_revoked() {
     );
     assert_eq!(rcv_party.get_asset_balance(&asset.asset_id).settled, amount);
 }
+
+#[cfg(feature = "electrum")]
+#[test]
+#[parallel]
+fn recipient_amount_overflow() {
+    initialize();
+    let mut party = get_funded_party!();
+    let mut rcv_party = get_funded_party!();
+    let asset = party.issue_asset_ifa(Some(&[1]), Some(&[1]), None);
+    let recipients = [rcv_party.blind_receive(), rcv_party.blind_receive()];
+
+    for assignments in [
+        [Assignment::Fungible as fn(u64) -> Assignment; 2],
+        [Assignment::InflationRight as fn(u64) -> Assignment; 2],
+        [Assignment::Fungible, Assignment::InflationRight],
+    ] {
+        for (amounts, overflow) in [
+            ([u64::MAX - 1, 1], false),
+            ([u64::MAX, 1], true),
+            ([u64::MAX, u64::MAX], true),
+        ] {
+            let recipient_map = HashMap::from([(
+                asset.asset_id.clone(),
+                recipients
+                    .iter()
+                    .zip(amounts.into_iter().zip(assignments))
+                    .map(|(recipient, (amount, assignment))| {
+                        blind_recipient(recipient, assignment(amount))
+                    })
+                    .collect(),
+            )]);
+            let result = party.send_begin_result(&recipient_map);
+            if overflow {
+                assert_matches!(result, Err(Error::InvalidRecipientData { details }) if details == "total recipient amount exceeds u64::MAX");
+                let result = party.send_result(&recipient_map);
+                assert_matches!(result, Err(Error::InvalidRecipientData { .. }));
+            } else {
+                // a representable total passes validation and reaches input selection
+                assert_matches!(result, Err(Error::InsufficientAssignments { .. }));
+            }
+        }
+    }
+}
+
+#[cfg(feature = "electrum")]
+#[test]
+#[parallel]
+fn reject_list_insufficient_assignments_near_maximum() {
+    initialize();
+    let mut rcv_party = get_funded_party!();
+
+    for (assignment, ty, list_name) in [
+        (
+            Assignment::Fungible as fn(u64) -> Assignment,
+            OS_ASSET,
+            "send_overflow_fungible.list",
+        ),
+        (
+            Assignment::InflationRight,
+            OS_INFLATION,
+            "send_overflow_inflation.list",
+        ),
+    ] {
+        let mut party = get_funded_party!();
+        write_opouts_to_reject_list(list_name, &[]);
+        let amounts = [10, u64::MAX - 11];
+        let (fungible, inflation): (&[u64], &[u64]) = if ty == OS_ASSET {
+            (&amounts, &[1])
+        } else {
+            (&[1], &amounts)
+        };
+        let asset = party.issue_asset_ifa(
+            Some(fungible),
+            Some(inflation),
+            Some(format!("http://localhost:8140/lists/{list_name}")),
+        );
+        let rejected = party
+            .extract_opouts_by_utxo(&asset.asset_id)
+            .into_iter()
+            .flat_map(|(_, opouts)| opouts)
+            .find_map(|(opout, state)| {
+                (opout.ty == ty
+                    && matches!(state, AllocatedState::Amount(amt) if amt.as_u64() == 10))
+                .then_some(opout)
+            })
+            .unwrap();
+        write_opouts_to_reject_list(list_name, &[rejected.to_string()]);
+
+        let receive_data = rcv_party.blind_receive();
+        let mut recipient_map = HashMap::from([(
+            asset.asset_id.clone(),
+            vec![blind_recipient(&receive_data, assignment(u64::MAX - 5))],
+        )]);
+        let available = AssignmentsCollection {
+            fungible: if ty == OS_ASSET { u64::MAX - 11 } else { 1 },
+            inflation: if ty == OS_INFLATION { u64::MAX - 11 } else { 1 },
+            ..Default::default()
+        };
+        // the rejected 10 would overflow the inflated need (MAX - 5 + 10)
+        for result in [
+            party.send_begin_result(&recipient_map).map(|_| ()),
+            party.send_result(&recipient_map).map(|_| ()),
+        ] {
+            assert_matches!(result, Err(Error::InsufficientAssignments { asset_id, available: a })
+                if asset_id == asset.asset_id && a == available);
+        }
+
+        // enough usable holdings still allow selection to retry past the rejected allocation
+        recipient_map.get_mut(&asset.asset_id).unwrap()[0].assignment = assignment(u64::MAX - 11);
+        party.send_begin_result(&recipient_map).unwrap();
+    }
+}
