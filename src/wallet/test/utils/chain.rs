@@ -139,9 +139,33 @@ pub(crate) fn miner_cli(args: &[&str]) -> String {
     node_miner_cli(Node::Bitcoind, args)
 }
 
+/// The fee (in sats) of a TX sent by the `miner` wallet of `node`.
 #[cfg(feature = "bitcoind")]
-pub(crate) fn fund_wallet_no_filters(address: &str) {
-    node_miner_cli(Node::NoFilters, &["sendtoaddress", address, "1"]);
+fn node_miner_tx_fee(node: Node, txid: &str) -> u64 {
+    let tx: Value = serde_json::from_str(&node_miner_cli(node, &["gettransaction", txid])).unwrap();
+    // the wallet reports the fee it paid as a negative amount
+    BdkAmount::from_btc(tx["fee"].as_f64().unwrap().abs())
+        .unwrap()
+        .to_sat()
+}
+
+/// The fee (in sats) of a TX sent by the `miner` wallet of the main node.
+#[cfg(feature = "bitcoind")]
+pub(crate) fn miner_tx_fee(txid: &str) -> u64 {
+    node_miner_tx_fee(Node::Bitcoind, txid)
+}
+
+/// The fee (in sats) of a TX sent by the `miner` wallet of the node without a block filter index.
+#[cfg(feature = "bitcoind")]
+pub(crate) fn miner_tx_fee_no_filters(txid: &str) -> u64 {
+    node_miner_tx_fee(Node::NoFilters, txid)
+}
+
+/// Sends 1 BTC from the `miner` wallet of the node without a block filter index to `address`,
+/// returning the txid.
+#[cfg(feature = "bitcoind")]
+pub(crate) fn fund_wallet_no_filters(address: &str) -> String {
+    node_miner_cli(Node::NoFilters, &["sendtoaddress", address, "1"])
 }
 
 #[cfg(feature = "bitcoind")]

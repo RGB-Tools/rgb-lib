@@ -774,7 +774,7 @@ mod link;
 mod list_assets;
 #[cfg(feature = "electrum")]
 mod list_pending_vanilla_txs;
-#[cfg(feature = "electrum")]
+#[cfg(any(feature = "bitcoind", feature = "electrum"))]
 mod list_transactions;
 mod list_transfers;
 #[cfg(feature = "electrum")]

@@ -179,3 +179,70 @@ fn fail() {
         .list_transactions(Some(Online { id: 0 }), false);
     assert_matches!(result, Err(Error::Offline));
 }
+
+// a node reports the TXs without the outputs they spend, which calculating their fee requires
+#[cfg(feature = "bitcoind")]
+#[test]
+#[parallel]
+fn bitcoind() {
+    initialize();
+
+    let mut party = get_empty_party!(BITCOIND_URL.to_string());
+    let mut party_2 = get_empty_party!(BITCOIND_URL.to_string());
+
+    // the fee of a TX with foreign inputs is known when the TX is first seen in the mempool
+    let guard = stop_mining_when_alone();
+    let txid = send_to_address(party.get_address());
+    let fee = miner_tx_fee(&txid);
+    let transactions = party.list_transactions_with_sync();
+    assert_eq!(transactions.len(), 1);
+    let transaction = &transactions[0];
+    assert_eq!(transaction.txid, txid);
+    assert_eq!(transaction.transaction_type, TransactionType::Incoming);
+    assert_eq!(transaction.received, 100_000_000);
+    assert_eq!(transaction.sent, 0);
+    assert_eq!(transaction.fee, fee);
+    assert!(transaction.confirmation_time.is_none());
+
+    // and when it is first seen in a block
+    let txid_2 = send_to_address(party_2.get_address());
+    let fee_2 = miner_tx_fee(&txid_2);
+    force_mine_no_resume_when_alone(false);
+    drop(guard);
+    let transactions = party_2.list_transactions_with_sync();
+    assert_eq!(transactions.len(), 1);
+    let transaction = &transactions[0];
+    assert_eq!(transaction.txid, txid_2);
+    assert_eq!(transaction.transaction_type, TransactionType::Incoming);
+    assert_eq!(transaction.fee, fee_2);
+    assert!(transaction.confirmation_time.is_some());
+
+    // the fee is unchanged once the TX seen in the mempool confirms
+    let transactions = party.list_transactions_with_sync();
+    assert_eq!(transactions.len(), 1);
+    assert_eq!(transactions[0].txid, txid);
+    assert_eq!(transactions[0].fee, fee);
+    assert!(transactions[0].confirmation_time.is_some());
+}
+
+// without a block filter index the wallet goes through every block instead of the matching ones
+#[cfg(feature = "bitcoind")]
+#[test]
+#[parallel]
+fn bitcoind_no_block_filters() {
+    initialize();
+
+    let mut party = get_empty_party!(BITCOIND_NO_FILTERS_URL.to_string());
+
+    // the fee of a TX with foreign inputs is known when the TX is first seen in a block
+    let txid = fund_wallet_no_filters(&party.get_address());
+    let fee = miner_tx_fee_no_filters(&txid);
+    mine_no_filters(1);
+    let transactions = party.list_transactions_with_sync();
+    assert_eq!(transactions.len(), 1);
+    let transaction = &transactions[0];
+    assert_eq!(transaction.txid, txid);
+    assert_eq!(transaction.transaction_type, TransactionType::Incoming);
+    assert_eq!(transaction.fee, fee);
+    assert!(transaction.confirmation_time.is_some());
+}

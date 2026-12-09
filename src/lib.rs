@@ -302,6 +302,8 @@ use bdk_wallet::Update;
 use bdk_wallet::bitcoin::{TxIn, absolute::LockTime, transaction::Version};
 #[cfg(any(feature = "electrum", feature = "esplora"))]
 use bdk_wallet::chain::spk_client::{FullScanRequest, FullScanResponse, SyncRequest, SyncResponse};
+#[cfg(feature = "bitcoind")]
+use bdk_wallet::chain::{Indexer as _, keychain_txout::KeychainTxOutIndex};
 #[cfg(feature = "bdk_file_store_migration")]
 use bdk_wallet::file_store::Store;
 #[cfg(feature = "wallet")]

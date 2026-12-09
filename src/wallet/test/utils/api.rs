@@ -938,7 +938,7 @@ pub(crate) trait SigParty: OfflineSigParty<W: RgbWalletOpsOnline> {
             .collect()
     }
 
-    #[cfg(feature = "electrum")]
+    #[cfg(any(feature = "bitcoind", feature = "electrum"))]
     fn list_transactions_with_sync(&mut self) -> Vec<Transaction> {
         let online = self.party_online();
         self.wlt_mut()
