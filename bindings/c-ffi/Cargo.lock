@@ -3181,7 +3181,7 @@ dependencies = [
 
 [[package]]
 name = "rgb-lib"
-version = "0.3.0-beta.7"
+version = "0.3.0-beta.8"
 dependencies = [
  "amplify",
  "amplify_apfloat",
@@ -3242,7 +3242,7 @@ dependencies = [
 
 [[package]]
 name = "rgb-lib-migration"
-version = "0.3.0-beta.5"
+version = "0.3.0-beta.6"
 dependencies = [
  "sea-orm-migration",
  "tokio",

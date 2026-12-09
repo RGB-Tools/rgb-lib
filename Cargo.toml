@@ -1,6 +1,6 @@
 [package]
 name = "rgb-lib"
-version = "0.3.0-beta.7"
+version = "0.3.0-beta.8"
 authors = [
     "Zoe Faltibà <zoefaltiba@gmail.com>",
     "Nicola Busanello <nicola.busanello@gmail.com>",
@@ -62,7 +62,7 @@ reqwest = { version = "0.13", optional = true, default-features = false, feature
     "json",
     "multipart",
 ] }
-rgb-lib-migration = { path = "migration", version = "0.3.0-beta.5", optional = true, default-features = false }
+rgb-lib-migration = { path = "migration", version = "0.3.0-beta.6", optional = true, default-features = false }
 rustls = { version = "0.23.48", optional = true, default-features = false }
 scrypt = { version = "0.12.0", optional = true, default-features = false, features = [
     "phc",
