@@ -3324,9 +3324,12 @@ pub trait WalletOffline: WalletBackup {
             let is_mine = self
                 .bdk_wallet()
                 .is_mine(witness_utxo.script_pubkey.clone());
-            total_input_sat = total_input_sat
-                .checked_add(amount_sat)
-                .expect("should never overflow");
+            total_input_sat =
+                total_input_sat
+                    .checked_add(amount_sat)
+                    .ok_or_else(|| Error::PsbtInspection {
+                        details: s!("total input amount exceeds u64::MAX"),
+                    })?;
             inputs.push(PsbtInputInfo {
                 outpoint: Outpoint {
                     txid: input.previous_output.txid.to_string(),
@@ -3343,9 +3346,12 @@ pub trait WalletOffline: WalletBackup {
         let network = BdkNetwork::from(self.bitcoin_network());
         for output in psbt.unsigned_tx.output.iter() {
             let amount_sat = output.value.to_sat();
-            total_output_sat = total_output_sat
-                .checked_add(amount_sat)
-                .expect("should never overflow");
+            total_output_sat =
+                total_output_sat
+                    .checked_add(amount_sat)
+                    .ok_or_else(|| Error::PsbtInspection {
+                        details: s!("total output amount exceeds u64::MAX"),
+                    })?;
             let is_op_return = output.script_pubkey.is_op_return();
             let address = if !is_op_return {
                 BdkAddress::from_script(&output.script_pubkey, network)

@@ -7789,6 +7789,22 @@ pub trait WalletOnline: WalletOffline {
                         details: s!("the link right can only be sent to a single recipient"),
                     });
                 }
+                let amount_overflow = match recipient.assignment {
+                    Assignment::Fungible(amount) => original_assignments_needed
+                        .fungible
+                        .checked_add(amount)
+                        .is_none(),
+                    Assignment::InflationRight(amount) => original_assignments_needed
+                        .inflation
+                        .checked_add(amount)
+                        .is_none(),
+                    _ => false,
+                };
+                if amount_overflow {
+                    return Err(Error::InvalidRecipientData {
+                        details: s!("total recipient amount exceeds u64::MAX"),
+                    });
+                }
                 recipient
                     .assignment
                     .add_to_assignments(&mut original_assignments_needed);

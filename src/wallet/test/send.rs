@@ -3,6 +3,46 @@ use super::*;
 #[cfg(feature = "electrum")]
 #[test]
 #[parallel]
+fn recipient_amount_overflow() {
+    initialize();
+    let mut party = get_funded_party!();
+    let mut rcv_party = get_funded_party!();
+    let asset = party.issue_asset_ifa(Some(&[1]), Some(&[1]), None);
+    let recipients = [rcv_party.blind_receive(), rcv_party.blind_receive()];
+
+    for assignment in [
+        Assignment::Fungible as fn(u64) -> Assignment,
+        Assignment::InflationRight,
+    ] {
+        for (amounts, overflow) in [
+            ([u64::MAX - 1, 1], false),
+            ([u64::MAX, 1], true),
+            ([u64::MAX, u64::MAX], true),
+        ] {
+            let recipient_map = HashMap::from([(
+                asset.asset_id.clone(),
+                recipients
+                    .iter()
+                    .zip(amounts)
+                    .map(|(recipient, amount)| blind_recipient(recipient, assignment(amount)))
+                    .collect(),
+            )]);
+            let result = party.send_begin_result(&recipient_map);
+            if overflow {
+                assert_matches!(result, Err(Error::InvalidRecipientData { details }) if details == "total recipient amount exceeds u64::MAX");
+                let result = party.send_result(&recipient_map);
+                assert_matches!(result, Err(Error::InvalidRecipientData { .. }));
+            } else {
+                // a representable total passes validation and reaches input selection
+                assert_matches!(result, Err(Error::InsufficientAssignments { .. }));
+            }
+        }
+    }
+}
+
+#[cfg(feature = "electrum")]
+#[test]
+#[parallel]
 fn success() {
     initialize();
 
