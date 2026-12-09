@@ -4946,54 +4946,70 @@ pub trait WalletOnline: WalletOffline {
         recipient_id: String,
     ) -> Result<Option<OperationResult>, Error> {
         let db_data = txn.get_db_data(false)?;
-
-        // recipient IDs are unique per transfer, so this identifies a single recipient transfer
-        let transfer = db_data
+        let mut found = false;
+        let mut outgoing = false;
+        let mut pending = false;
+        let mut candidate = None;
+        // a recipient ID can be shared by several transfers (a send to self, a retry after a
+        // failed send, a reused invoice): consider all of them and record the ACK only if exactly
+        // one pending send can take it
+        for transfer in db_data
             .transfers
             .iter()
-            .find(|t| t.recipient_id.as_deref() == Some(recipient_id.as_str()))
-            .cloned()
-            .ok_or(Error::CannotProvideOutOfBandAck {
-                details: s!("no transfer found for the provided recipient ID"),
-            })?;
-        let asset_transfer = db_data
-            .asset_transfers
-            .iter()
-            .find(|at| at.idx == transfer.asset_transfer_idx)
-            .cloned()
-            .expect("transfer should have an asset transfer");
-        let batch_transfer = db_data
-            .batch_transfers
-            .iter()
-            .find(|bt| bt.idx == asset_transfer.batch_transfer_idx)
-            .cloned()
-            .expect("asset transfer should have a batch transfer");
-
-        // check if the transfer can receive an out-of-band ACK
-        if batch_transfer.incoming {
-            return Err(Error::CannotProvideOutOfBandAck {
-                details: s!("only outgoing transfers can be ACKed"),
-            });
-        }
-        if batch_transfer.status != TransferStatus::WaitingCounterparty {
-            return Err(Error::CannotProvideOutOfBandAck {
-                details: s!("only WaitingCounterparty transfers can be ACKed"),
-            });
-        }
-        // a RECIPIENT-facing proxy endpoint means the consignment/ACK are exchanged automatically
-        // (via refresh); the sender's own SenderProxy endpoint (v1.0, for ACK retrieval) doesn't
-        // make the recipient automated, so it must not block an out-of-band ACK
-        let tte_data = txn.get_transfer_transport_endpoints_data(transfer.idx)?;
-        if tte_data
-            .iter()
-            .any(|(tte, _)| tte.kind == TransportEndpointKind::RecipientProxy)
+            .filter(|t| t.recipient_id.as_deref() == Some(recipient_id.as_str()))
         {
-            return Err(Error::CannotProvideOutOfBandAck {
-                details: s!(
-                    "recipient uses an automated transport; use refresh() to complete it instead"
-                ),
-            });
+            found = true;
+            let asset_transfer = db_data
+                .asset_transfers
+                .iter()
+                .find(|at| at.idx == transfer.asset_transfer_idx)
+                .expect("transfer should have an asset transfer");
+            let batch_transfer = db_data
+                .batch_transfers
+                .iter()
+                .find(|bt| bt.idx == asset_transfer.batch_transfer_idx)
+                .expect("asset transfer should have a batch transfer");
+            if batch_transfer.incoming {
+                continue;
+            }
+            outgoing = true;
+            if batch_transfer.status != TransferStatus::WaitingCounterparty {
+                continue;
+            }
+            pending = true;
+            // a RECIPIENT-facing proxy endpoint means the consignment/ACK are exchanged
+            // automatically (via refresh); the sender's own SenderProxy endpoint (v1.0, for ACK
+            // retrieval) doesn't make the recipient automated, so it must not block an
+            // out-of-band ACK
+            let tte_data = txn.get_transfer_transport_endpoints_data(transfer.idx)?;
+            if tte_data
+                .iter()
+                .any(|(tte, _)| tte.kind == TransportEndpointKind::RecipientProxy)
+            {
+                continue;
+            }
+            // the ACK can't tell which of the sends it's for: recording it for the wrong one would
+            // let it be broadcast without the recipient having ACKed it
+            if candidate.is_some() {
+                return Err(Error::CannotProvideOutOfBandAck {
+                    details: s!("recipient ID matches several pending sends"),
+                });
+            }
+            candidate = Some((transfer.clone(), batch_transfer.clone()));
         }
+        let (transfer, batch_transfer) = candidate.ok_or_else(|| Error::CannotProvideOutOfBandAck {
+            // report the most specific reason among the matching transfers, so that an incoming
+            // or past one doesn't hide a send that can't take the ACK for another reason
+            details: if !found {
+                s!("no transfer found for the provided recipient ID")
+            } else if !outgoing {
+                s!("only outgoing transfers can be ACKed")
+            } else if !pending {
+                s!("only WaitingCounterparty transfers can be ACKed")
+            } else {
+                s!("recipient uses an automated transport; use refresh() to complete it instead")
+            },
+        })?;
 
         // record the out-of-band ACK (if not there already)
         if transfer.ack != Some(true) {

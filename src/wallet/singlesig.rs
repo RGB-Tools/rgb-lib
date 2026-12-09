@@ -1426,6 +1426,14 @@ impl Wallet {
     /// [`TransferStatus::WaitingCounterparty`] batch transfer, identified by its `recipient_id`,
     /// after the ACK has been received out-of-band.
     ///
+    /// Incoming transfers and historical sends with the same recipient ID are ignored. If
+    /// several pending outgoing out-of-band sends match, returns
+    /// [`Error::CannotProvideOutOfBandAck`] without recording an ACK, since the recipient ID
+    /// alone cannot identify the intended send. This happens e.g. when a batch still waiting for
+    /// other recipients' ACKs and a later send both go to this recipient. Fail one of the sends
+    /// with [`fail_transfers`](Wallet::fail_transfers), or wait for it to complete, then call this
+    /// again.
+    ///
     /// This is the out-of-band counterpart of the proxy ACK flow driven by [`refresh`](Wallet::refresh).
     /// The batch is broadcast only once *every* recipient has ACKed via this call. A batch waiting
     /// for ACKs cannot (temporarily, see [`send_begin`](Wallet::send_begin)) mix out-of-band and

@@ -11172,6 +11172,233 @@ fn out_of_band_success() {
 #[cfg(feature = "electrum")]
 #[test]
 #[parallel]
+fn out_of_band_ack_self_send() {
+    initialize();
+
+    // a send to self: the incoming and the outgoing transfer share the recipient ID
+    let mut party = get_funded_party!();
+    let asset = party.issue_asset_nia(None);
+    let receive = party
+        .wallet
+        .witness_receive(
+            Some(party.online),
+            None,
+            Assignment::Any,
+            ReceiveAmountPolicy::Whatever,
+            default_rcv_expiration(),
+            vec![],
+            MIN_CONFIRMATIONS,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+    assert!(matches!(
+        party.wallet.provide_out_of_band_ack(party.online, s!("unknown_recipient_id")),
+        Err(Error::CannotProvideOutOfBandAck { details })
+            if details == "no transfer found for the provided recipient ID"
+    ));
+    assert!(matches!(
+        party.wallet.provide_out_of_band_ack(party.online, receive.recipient_id.clone()),
+        Err(Error::CannotProvideOutOfBandAck { details })
+            if details == "only outgoing transfers can be ACKed"
+    ));
+    let sent = party
+        .wallet
+        .send(
+            party.online,
+            HashMap::from([(
+                asset.asset_id.clone(),
+                vec![Recipient {
+                    assignment: Assignment::Fungible(66),
+                    recipient_id: receive.recipient_id.clone(),
+                    public_key: None,
+                    expiration_timestamp: None,
+                    encryption: Encryption::Optional,
+                    witness_data: Some(WitnessData {
+                        amount_sat: 1000,
+                        blinding: None,
+                    }),
+                    transport_endpoints: vec![],
+                }],
+            )]),
+            false,
+            FEE_RATE,
+            MIN_CONFIRMATIONS,
+            default_send_expiration(),
+            None,
+        )
+        .unwrap();
+    let consignment_path = party
+        .wallet
+        .get_send_consignment_path(&asset.asset_id, &sent.txid)
+        .to_string_lossy()
+        .to_string();
+    let received = party
+        .wallet
+        .provide_out_of_band_consignment(party.online, consignment_path, vec![])
+        .unwrap();
+    assert_eq!(received.len(), 1);
+    let receive_idx = *received.keys().next().unwrap();
+    assert_ne!(receive_idx, sent.batch_transfer_idx);
+    assert_eq!(
+        received[&receive_idx].updated_status,
+        Some(TransferStatus::WaitingBroadcast)
+    );
+
+    let acked = party
+        .wallet
+        .provide_out_of_band_ack(party.online, receive.recipient_id.clone())
+        .unwrap()
+        .unwrap();
+    assert_eq!(acked.batch_transfer_idx, sent.batch_transfer_idx);
+    assert_eq!(acked.txid, sent.txid);
+    let transfers = party
+        .wallet
+        .list_transfers(AssetFilter::Id(asset.asset_id), TransferScope::All)
+        .unwrap();
+    assert_eq!(
+        transfers
+            .iter()
+            .find(|t| t.batch_transfer_idx == receive_idx)
+            .unwrap()
+            .status,
+        TransferStatus::WaitingBroadcast
+    );
+    assert_eq!(
+        transfers
+            .iter()
+            .find(|t| t.batch_transfer_idx == sent.batch_transfer_idx)
+            .unwrap()
+            .status,
+        TransferStatus::WaitingConfirmations
+    );
+    // with no pending send left, the error is about the outgoing transfer, not the incoming one
+    assert!(matches!(
+        party.wallet.provide_out_of_band_ack(party.online, receive.recipient_id),
+        Err(Error::CannotProvideOutOfBandAck { details })
+            if details == "only WaitingCounterparty transfers can be ACKed"
+    ));
+}
+
+#[cfg(feature = "electrum")]
+#[test]
+#[parallel]
+fn out_of_band_ack_reused_recipient() {
+    initialize();
+
+    let mut party = get_funded_noutxo_party!();
+    // each send needs an empty UTXO for its change
+    party.create_utxos(false, Some(10), None, FEE_RATE, None);
+    // separate allocations allow two sends to the same recipient to be pending at once
+    let asset = party.issue_asset_nia(Some(&[100, 100, 100, 100]));
+    let mut receiver = get_test_wallet(true, None);
+    let receive = receiver
+        .witness_receive(
+            None,
+            None,
+            Assignment::Any,
+            ReceiveAmountPolicy::Whatever,
+            default_rcv_expiration(),
+            vec![],
+            MIN_CONFIRMATIONS,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+    let send = |party: &mut SinglesigParty| {
+        party
+            .wallet
+            .send(
+                party.online,
+                HashMap::from([(
+                    asset.asset_id.clone(),
+                    vec![Recipient {
+                        assignment: Assignment::Fungible(66),
+                        recipient_id: receive.recipient_id.clone(),
+                        public_key: None,
+                        expiration_timestamp: None,
+                        encryption: Encryption::Optional,
+                        witness_data: Some(WitnessData {
+                            amount_sat: 1000,
+                            blinding: None,
+                        }),
+                        transport_endpoints: vec![],
+                    }],
+                )]),
+                false,
+                FEE_RATE,
+                MIN_CONFIRMATIONS,
+                default_send_expiration(),
+                None,
+            )
+            .unwrap()
+    };
+    let ack = |party: &mut SinglesigParty| {
+        party
+            .wallet
+            .provide_out_of_band_ack(party.online, receive.recipient_id.clone())
+    };
+
+    // a failed send to the recipient doesn't hide a retry
+    let failed = send(&mut party);
+    assert!(
+        party
+            .wallet
+            .fail_transfers(party.online, Some(failed.batch_transfer_idx), false, false)
+            .unwrap()
+    );
+    assert!(matches!(
+        ack(&mut party),
+        Err(Error::CannotProvideOutOfBandAck { details })
+            if details == "only WaitingCounterparty transfers can be ACKed"
+    ));
+    let retry = send(&mut party);
+    let acked = ack(&mut party).unwrap().unwrap();
+    assert_eq!(acked.batch_transfer_idx, retry.batch_transfer_idx);
+    assert_eq!(acked.txid, retry.txid);
+    mine(false);
+    let refreshed = party
+        .wallet
+        .refresh(party.online, None, vec![], false)
+        .unwrap();
+    assert_eq!(
+        refreshed[&retry.batch_transfer_idx].updated_status,
+        Some(TransferStatus::Settled)
+    );
+
+    // nor does a settled one hide a further send to it
+    let reused = send(&mut party);
+    let acked = ack(&mut party).unwrap().unwrap();
+    assert_eq!(acked.batch_transfer_idx, reused.batch_transfer_idx);
+    assert_eq!(acked.txid, reused.txid);
+
+    // with two pending sends to the recipient, the ACK can't tell which one it's for: it's refused,
+    // leaving both sends as they were
+    let send_1 = send(&mut party);
+    let send_2 = send(&mut party);
+    assert!(matches!(
+        ack(&mut party),
+        Err(Error::CannotProvideOutOfBandAck { details })
+            if details == "recipient ID matches several pending sends"
+    ));
+    for batch_transfer_idx in [send_1.batch_transfer_idx, send_2.batch_transfer_idx] {
+        let transfers = party
+            .wallet
+            .list_transfers(
+                AssetFilter::AnyOrNone,
+                TransferScope::BatchTransfer(batch_transfer_idx),
+            )
+            .unwrap();
+        assert_eq!(transfers.len(), 1);
+        assert_eq!(transfers[0].status, TransferStatus::WaitingCounterparty);
+    }
+}
+
+#[cfg(feature = "electrum")]
+#[test]
+#[parallel]
 fn out_of_band_fail() {
     initialize();
 
