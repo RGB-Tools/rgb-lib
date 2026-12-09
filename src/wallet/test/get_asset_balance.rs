@@ -407,8 +407,23 @@ fn transfer_balances() {
     // a 3rd transfer (witness, donation)
     //
 
+    // request less than what is sent: the requested amount must not be added to the received one
+    let receive_data_3 = recv_party
+        .wallet
+        .witness_receive(
+            Some(recv_party.online),
+            None,
+            Assignment::Fungible(amount_3 - 1),
+            ReceiveAmountPolicy::Whatever,
+            default_rcv_expiration(),
+            TRANSPORT_ENDPOINTS.clone(),
+            MIN_CONFIRMATIONS,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
     // send some assets, donation = true to broadcast right away
-    let receive_data_3 = recv_party.witness_receive();
     let recipient_map = HashMap::from([(
         asset_1.asset_id.clone(),
         vec![Recipient {
@@ -514,7 +529,14 @@ fn transfer_balances() {
         future: amount_1 + amount_2 + amount_3,
         spendable: amount_1 + amount_2,
     };
-    recv_party.wait_for_asset_balance(&asset_1.asset_id, &expected_balance);
+    assert_eq!(
+        recv_party.get_asset_balance(&asset_1.asset_id),
+        expected_balance
+    );
+    let assets = recv_party.list_assets(&[AssetSchema::Nia]);
+    let nia_assets = assets.nia.unwrap();
+    assert_eq!(nia_assets.len(), 1);
+    assert_eq!(nia_assets[0].balance, expected_balance);
 
     // take transfers from WaitingConfirmations to Settled
     mine(false);

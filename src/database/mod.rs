@@ -1347,9 +1347,9 @@ impl DbTxn {
         let txos_allocations = self.get_rgb_allocations(
             txos,
             Some(colorings),
-            Some(batch_transfers.clone()),
-            Some(asset_transfers.clone()),
-            Some(transfers.clone()),
+            Some(batch_transfers),
+            Some(asset_transfers),
+            Some(transfers),
         )?;
 
         let mut allocations: Vec<LocalRgbAllocation> = vec![];
@@ -1371,33 +1371,11 @@ impl DbTxn {
             .map(|a| u128::from(a.assignment.main_amount()))
             .sum();
 
-        let allocations_pending_incoming: u128 = ass_allocations
+        let ass_pending_incoming: u128 = ass_allocations
             .iter()
             .filter(|a| !a.txo_spent && a.incoming && a.status.pending())
             .map(|a| u128::from(a.assignment.main_amount()))
             .sum();
-        let witness_pending: u128 = transfers
-            .iter()
-            .filter(|t| matches!(t.recipient_type, Some(RecipientTypeFull::Witness { .. })))
-            .filter_map(|t| {
-                let (at, bt) = t.related_transfers(&asset_transfers, &batch_transfers);
-                if bt.incoming && bt.status.waiting_confirmations() {
-                    // filter for asset ID (always present in WaitingConfirmations status)
-                    if at.asset_id.unwrap() != asset_id {
-                        return None;
-                    }
-                    Some(u128::from(
-                        t.requested_assignment
-                            .as_ref()
-                            .map(|a| a.main_amount())
-                            .unwrap_or(0),
-                    ))
-                } else {
-                    None
-                }
-            })
-            .sum();
-        let ass_pending_incoming = allocations_pending_incoming + witness_pending;
         let ass_pending_outgoing: u128 = ass_allocations
             .iter()
             .filter(|a| !a.incoming && a.status.pending())
