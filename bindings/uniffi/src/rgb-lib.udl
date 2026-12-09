@@ -676,7 +676,7 @@ dictionary Transaction {
     string txid;
     u64 received;
     u64 sent;
-    u64 fee;
+    u64? fee;
     BlockTime? confirmation_time;
 };
 

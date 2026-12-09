@@ -1,5 +1,103 @@
 use super::*;
 
+#[test]
+#[parallel]
+fn missing_prevouts() {
+    use bitcoin::{OutPoint, TxIn, TxOut, Txid, absolute, transaction};
+
+    let data_dir = PrivateDataDir::new();
+    let mut wallet = data_dir.wallet(true, None);
+    let script_pubkey = wallet
+        .bdk_wallet_mut()
+        .reveal_next_address(KeychainKind::Internal)
+        .address
+        .script_pubkey();
+    let previous_output = OutPoint::new(Txid::from_str(FAKE_TXID).unwrap(), 0);
+    let tx = BdkTransaction {
+        version: transaction::Version::TWO,
+        lock_time: absolute::LockTime::ZERO,
+        input: vec![TxIn {
+            previous_output,
+            ..Default::default()
+        }],
+        output: vec![TxOut {
+            value: BdkAmount::from_sat(1000),
+            script_pubkey,
+        }],
+    };
+    wallet
+        .bdk_wallet_mut()
+        .apply_unconfirmed_txs([(tx.clone(), 1)]);
+
+    let transactions = wallet.list_transactions(None, true).unwrap();
+    assert_eq!(transactions.len(), 1);
+    let transaction = &transactions[0];
+    assert_eq!(transaction.txid, tx.compute_txid().to_string());
+    assert_eq!(transaction.transaction_type, TransactionType::Incoming);
+    assert_eq!(transaction.received, 1000);
+    assert_eq!(transaction.sent, 0);
+    assert_eq!(transaction.fee, None);
+    assert!(transaction.confirmation_time.is_none());
+
+    // Once the foreign input value is known, the same transaction has a calculable fee.
+    wallet.bdk_wallet_mut().insert_txout(
+        previous_output,
+        TxOut {
+            value: BdkAmount::from_sat(1200),
+            script_pubkey: ScriptBuf::new(),
+        },
+    );
+    let transactions = wallet.list_transactions(None, true).unwrap();
+    assert_eq!(transactions.len(), 1);
+    assert_eq!(transactions[0].fee, Some(200));
+}
+
+#[cfg(feature = "bitcoind")]
+#[test]
+#[parallel]
+fn bitcoind() {
+    initialize();
+
+    let mut party = get_empty_party!(BITCOIND_URL.to_string());
+    let _guard = stop_mining_when_alone();
+    let txid = send_to_address(party.get_address());
+
+    let transactions = party
+        .wallet
+        .list_transactions(Some(party.online), false)
+        .unwrap();
+    assert_eq!(transactions.len(), 1);
+    let transaction = &transactions[0];
+    assert_eq!(transaction.txid, txid);
+    assert_eq!(transaction.transaction_type, TransactionType::Incoming);
+    assert_eq!(transaction.received, 100_000_000);
+    assert_eq!(transaction.sent, 0);
+    assert_eq!(transaction.fee, None);
+    assert!(transaction.confirmation_time.is_none());
+
+    force_mine_no_resume_when_alone(false);
+    let transactions = party
+        .wallet
+        .list_transactions(Some(party.online), false)
+        .unwrap();
+    assert_eq!(transactions.len(), 1);
+    assert_eq!(transactions[0].txid, txid);
+    assert_eq!(transactions[0].fee, None);
+    assert!(transactions[0].confirmation_time.is_some());
+
+    party.create_utxos_default();
+    let transactions = party.wallet.list_transactions(None, true).unwrap();
+    let transaction = transactions
+        .iter()
+        .find(|t| t.transaction_type == TransactionType::CreateUtxos)
+        .unwrap();
+    assert!(transaction.sent > transaction.received);
+    assert_eq!(
+        transaction.fee,
+        Some(transaction.sent - transaction.received)
+    );
+}
+
 #[cfg(feature = "electrum")]
 #[test]
 #[parallel]

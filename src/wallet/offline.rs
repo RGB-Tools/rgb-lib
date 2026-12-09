@@ -2896,13 +2896,13 @@ pub trait WalletOffline: WalletBackup {
                     _ => None,
                 };
                 let (sent, received) = self.bdk_wallet().sent_and_received(&t.tx_node);
-                let fee = self.bdk_wallet().calculate_fee(&t.tx_node).unwrap();
+                let fee = self.bdk_wallet().calculate_fee(&t.tx_node).ok();
                 Transaction {
                     transaction_type,
                     txid,
                     received: received.to_sat(),
                     sent: sent.to_sat(),
-                    fee: fee.to_sat(),
+                    fee: fee.map(|f| f.to_sat()),
                     confirmation_time,
                 }
             })

@@ -1644,8 +1644,8 @@ pub struct Transaction {
     /// Sent value (in sats), computed as the sum of owned input amounts included in this
     /// transaction
     pub sent: u64,
-    /// Fee value (in sats)
-    pub fee: u64,
+    /// Fee value (in sats), `None` if the wallet lacks the input values needed to calculate it
+    pub fee: Option<u64>,
     /// Height and Unix timestamp of the block containing the transaction if confirmed, `None` if
     /// unconfirmed
     pub confirmation_time: Option<BlockTime>,

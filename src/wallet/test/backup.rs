@@ -457,7 +457,7 @@ fn recover_without_backup() {
     assert_eq!(create_utxos_tx.transaction_type, TransactionType::Incoming);
     assert_eq!(
         create_utxos_tx.sent - create_utxos_tx.received,
-        create_utxos_tx.fee
+        create_utxos_tx.fee.unwrap()
     );
     assert!(
         transactions
