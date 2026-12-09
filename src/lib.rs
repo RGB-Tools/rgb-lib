@@ -560,7 +560,7 @@ use crate::no_wallet::{
 use crate::utils::atomic_write_with;
 #[cfg(feature = "wallet")]
 use crate::utils::{atomic_tmp_path, atomic_write, create_dir_synced, sync_dir};
-#[cfg(all(test, unix, feature = "wallet"))]
+#[cfg(all(test, feature = "wallet"))]
 use crate::wallet::test::RestorePermissions;
 #[cfg(feature = "_online")]
 #[cfg(test)]

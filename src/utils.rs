@@ -55,6 +55,9 @@ pub(crate) fn create_dir_synced(dir: &Path) -> Result<(), io::Error> {
 /// A `path` which is a symlink is followed, so the file it points to is the one replaced, and the
 /// new file is given the permissions of the one it replaces, as a caller may be writing a file of
 /// its own, with its own mode, through a path of its choosing.
+/// A file that replaces none keeps the permissions `write` gave to the temporary file, except on
+/// Windows, where it's never left read-only (e.g. when copied from a read-only file), as a
+/// read-only file may not be replaceable there.
 pub(crate) fn atomic_write_with<F>(path: &Path, write: F) -> Result<(), Error>
 where
     F: FnOnce(&Path) -> Result<(), Error>,
@@ -73,11 +76,31 @@ where
         let _ = fs::remove_file(&tmp);
         return Err(e);
     }
+    #[cfg(target_os = "windows")]
+    {
+        // a temporary file copied from a read-only one (fs::copy) is read-only as well, which
+        // prevents the writable open needed for sync_all. The flag is not put back on a new file:
+        // Windows may refuse to replace a read-only file, so the next write to the same path
+        // could fail
+        let mut tmp_permissions = fs::metadata(&tmp)?.permissions();
+        if tmp_permissions.readonly() {
+            tmp_permissions.set_readonly(false);
+            fs::set_permissions(&tmp, tmp_permissions)?;
+        }
+    }
+    // Windows requires write access for sync_all. Open before restoring the permissions of the
+    // replaced file, which may remove write access; elsewhere read access also allows syncing
+    // read-only copies
+    let tmp_file = fs::OpenOptions::new()
+        .read(true)
+        .write(cfg!(target_os = "windows"))
+        .open(&tmp)?;
     if let Some(permissions) = permissions {
         fs::set_permissions(&tmp, permissions)?;
     }
     // fsync the temp file contents before making them visible
-    fs::File::open(&tmp)?.sync_all()?;
+    tmp_file.sync_all()?;
+    drop(tmp_file);
     fs::rename(&tmp, path)?;
     // fsync the parent directory so the rename entry itself is durable (a no-op on Windows, where
     // a directory can't be opened as a file: the data is already fsynced and only the durability
@@ -174,6 +197,64 @@ mod tests {
             fs::metadata(&target).unwrap().permissions().mode() & 0o777,
             0o640
         );
+    }
+
+    #[test]
+    fn atomic_write_from_read_only_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source");
+        fs::write(&source, b"after").unwrap();
+        let permissions = fs::metadata(&source).unwrap().permissions();
+        // read-only files may not be deletable on Windows, so restore the permissions for the
+        // cleanup of the directory, whatever the outcome of the test
+        let _guard = RestorePermissions(&source, permissions.clone());
+        let mut read_only = permissions.clone();
+        read_only.set_readonly(true);
+        fs::set_permissions(&source, read_only).unwrap();
+        let copy_source = |path: &Path| {
+            atomic_write_with(path, |tmp| {
+                fs::copy(&source, tmp)?;
+                Ok(())
+            })
+        };
+
+        // a new file: the temp file is a read-only copy. Windows may refuse to replace a read-only
+        // file, so there the new file is writable, while elsewhere it keeps the permissions of the
+        // copy
+        let path = dir.path().join("f.bin");
+        let _path_guard = RestorePermissions(&path, permissions.clone());
+        copy_source(&path).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"after");
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().readonly(),
+            cfg!(not(target_os = "windows"))
+        );
+        // the same path can be written again (e.g. the same media file copied twice)
+        copy_source(&path).unwrap();
+        atomic_write(&path, b"updated").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"updated");
+        // the file keeps the permissions of the one it replaces
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().readonly(),
+            cfg!(not(target_os = "windows"))
+        );
+        assert!(!atomic_tmp_path(&path).unwrap().exists());
+
+        // an existing writable file: its permissions take precedence over the ones of the
+        // read-only temp file
+        let writable = dir.path().join("writable.bin");
+        fs::write(&writable, b"before").unwrap();
+        copy_source(&writable).unwrap();
+        assert_eq!(fs::read(&writable).unwrap(), b"after");
+        assert!(!fs::metadata(&writable).unwrap().permissions().readonly());
+
+        // a temp file that is writable already (the only case on Windows needing no change to
+        // its permissions) gives a writable file
+        let plain = dir.path().join("plain.bin");
+        atomic_write(&plain, b"data").unwrap();
+        atomic_write(&plain, b"more data").unwrap();
+        assert_eq!(fs::read(&plain).unwrap(), b"more data");
+        assert!(!fs::metadata(&plain).unwrap().permissions().readonly());
     }
 
     #[test]
