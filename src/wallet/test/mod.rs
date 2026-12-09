@@ -756,6 +756,7 @@ mod inflate;
 mod inspect_consignment;
 #[cfg(feature = "electrum")]
 mod inspect_fascia;
+mod inspect_psbt;
 #[cfg(feature = "electrum")]
 mod invoice_reuse;
 #[cfg(feature = "electrum")]

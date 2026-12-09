@@ -3308,6 +3308,24 @@ pub trait WalletOffline: WalletBackup {
     fn inspect_psbt_impl(&self, psbt: &str) -> Result<PsbtInspection, Error> {
         // check request data validity
         let psbt = Psbt::from_str(psbt)?;
+        let validate_amount = |total: BdkAmount, amount: BdkAmount| {
+            // both the previous total and each amount are bounded before adding them
+            if amount > BdkAmount::MAX_MONEY || total + amount > BdkAmount::MAX_MONEY {
+                return Err(Error::InvalidPsbt {
+                    details: s!("input/output amounts and totals must not exceed MAX_MONEY"),
+                });
+            }
+            Ok(total + amount)
+        };
+        psbt.inputs
+            .iter()
+            .filter_map(|input| input.witness_utxo.as_ref().map(|utxo| utxo.value))
+            .try_fold(BdkAmount::ZERO, validate_amount)?;
+        psbt.unsigned_tx
+            .output
+            .iter()
+            .map(|output| output.value)
+            .try_fold(BdkAmount::ZERO, validate_amount)?;
 
         // collect PSBT inputs
         let mut inputs = Vec::new();
@@ -3370,7 +3388,7 @@ pub trait WalletOffline: WalletBackup {
             outputs,
             total_input_sat,
             total_output_sat,
-            fee_sat: total_input_sat.saturating_sub(total_output_sat),
+            fee_sat: total_input_sat.checked_sub(total_output_sat),
             signature_count: self.psbt_signature_count(&psbt)?,
             size_vbytes: psbt.unsigned_tx.vsize() as u64,
         })

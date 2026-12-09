@@ -1407,7 +1407,7 @@ pub(super) fn inspect_create_utxos(
     let total_input_sat = input_map.values().sum::<u64>();
     assert_eq!(psbt_info.total_input_sat, total_input_sat);
     assert!(psbt_info.size_vbytes > 0);
-    assert!(psbt_info.fee_sat > 0);
+    assert!(psbt_info.fee_sat.unwrap() > 0);
     assert_eq!(psbt_info.inputs.len(), input_map.len());
     let outpoints: Vec<_> = cosigner
         .list_unspents(false)
@@ -1433,7 +1433,7 @@ pub(super) fn inspect_create_utxos(
         }
     }
     assert_eq!(
-        psbt_info.total_input_sat - psbt_info.total_output_sat,
+        Some(psbt_info.total_input_sat - psbt_info.total_output_sat),
         psbt_info.fee_sat
     );
     assert_eq!(psbt_info.signature_count, sig_num);

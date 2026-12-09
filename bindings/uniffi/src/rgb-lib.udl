@@ -936,7 +936,7 @@ dictionary PsbtInspection {
   sequence<PsbtOutputInfo> outputs;
   u64 total_input_sat;
   u64 total_output_sat;
-  u64 fee_sat;
+  u64? fee_sat;
   u16 signature_count;
   u64 size_vbytes;
 };

@@ -1697,8 +1697,8 @@ pub struct PsbtInspection {
     pub total_input_sat: u64,
     /// Total output amount in satoshis
     pub total_output_sat: u64,
-    /// Calculated fee in satoshis
-    pub fee_sat: u64,
+    /// Calculated fee in satoshis, or None if outputs exceed inputs in an unfinished PSBT
+    pub fee_sat: Option<u64>,
     /// Number of signatures present
     pub signature_count: u16,
     /// Transaction size in virtual bytes
