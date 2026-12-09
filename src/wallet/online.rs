@@ -1743,15 +1743,20 @@ pub trait WalletOnline: WalletOffline {
     /// TX, which the sender may still broadcast, and `wait_confirmations` broadcasts it again until
     /// the deadline, failing the transfer if it isn't confirmed by then. Without one, the error is
     /// returned and the transfer can only be failed once expired (see `try_fail_batch_transfer`).
+    ///
+    /// A TX other than the expected one is neither saved nor broadcast and `false` is returned, for
+    /// the caller to handle it as not released: the ACK has been posted and the sender may still
+    /// broadcast the expected TX, so the transfer keeps waiting for it.
     fn broadcast_received_tx(
         &self,
         transfer: &DbTransfer,
+        expected_txid: &str,
         signed_tx_b64: &str,
         signed_tx_hash: &str,
         sender_pubkey_hex: &str,
         recipient_seed: &[u8],
         has_broadcast_deadline: bool,
-    ) -> Result<(), Error> {
+    ) -> Result<bool, Error> {
         let enc = general_purpose::STANDARD
             .decode(signed_tx_b64)
             .map_err(InternalError::from)?;
@@ -1766,15 +1771,23 @@ pub trait WalletOnline: WalletOffline {
             .map_err(|e| Error::Internal {
                 details: e.to_string(),
             })?;
+        let txid = tx.compute_txid().to_string();
+        if txid != expected_txid {
+            warn!(
+                self.logger(),
+                "Ignoring the released TX {txid}, expected {expected_txid}"
+            );
+            return Ok(false);
+        }
         atomic_write(&self.get_received_signed_tx_path(transfer), &tx_bytes)?;
         match self.broadcast_tx(tx) {
-            Ok(_) => Ok(()),
+            Ok(_) => Ok(true),
             Err(e) if has_broadcast_deadline => {
                 warn!(
                     self.logger(),
                     "Failed to broadcast the released TX, will retry until the broadcast deadline: {e}"
                 );
-                Ok(())
+                Ok(true)
             }
             Err(e) => Err(e),
         }
@@ -2434,17 +2447,27 @@ pub trait WalletOnline: WalletOffline {
 
                 match (res.signed_tx, res.signed_tx_hash, res.sender_pk) {
                     (Some(signed_tx), Some(signed_tx_hash), Some(sender_pubkey)) => {
-                        // the TX has been released: decrypt and broadcast it
-                        self.broadcast_received_tx(
+                        // the TX has been released: decrypt and broadcast it, unless it's not the
+                        // expected one, then wait for the broadcast
+                        let expected_txid = updated_batch_transfer
+                            .txid
+                            .try_as_ref()
+                            .and_then(|txid| txid.as_deref())
+                            .ok_or(InternalError::Unexpected)?;
+                        let released = self.broadcast_received_tx(
                             transfer,
+                            expected_txid,
                             &signed_tx,
                             &signed_tx_hash,
                             &sender_pubkey,
                             recipient_seed,
                             has_broadcast_deadline,
                         )?;
-                        updated_batch_transfer.status =
-                            ActiveValue::Set(TransferStatus::WaitingConfirmations);
+                        updated_batch_transfer.status = ActiveValue::Set(if released {
+                            TransferStatus::WaitingConfirmations
+                        } else {
+                            TransferStatus::WaitingBroadcast
+                        });
                     }
                     _ if donation_tx.is_some() => {
                         // donation: the signed TX travels inside the consignment, broadcast it
@@ -5439,32 +5462,36 @@ pub trait WalletOnline: WalletOffline {
             deadline_changed = true;
         }
 
-        match (res.signed_tx, res.signed_tx_hash, res.sender_pk) {
-            (Some(signed_tx), Some(signed_tx_hash), Some(sender_pubkey)) => {
-                self.broadcast_received_tx(
+        let released = match (res.signed_tx, res.signed_tx_hash, res.sender_pk) {
+            (Some(signed_tx), Some(signed_tx_hash), Some(sender_pubkey)) => self
+                .broadcast_received_tx(
                     &transfer,
+                    batch_transfer
+                        .txid
+                        .as_deref()
+                        .ok_or(InternalError::Unexpected)?,
                     &signed_tx,
                     &signed_tx_hash,
                     &sender_pubkey,
                     &recipient_seed,
                     batch_transfer.broadcast_deadline.is_some() || deadline_changed,
-                )?;
-                updated_batch_transfer.status =
-                    ActiveValue::Set(TransferStatus::WaitingConfirmations);
-                Ok(Some(
-                    txn.update_batch_transfer(&mut updated_batch_transfer)?,
-                ))
-            }
-            // still waiting on the other recipients (or a non-compliant proxy)
-            _ => {
-                if deadline_changed {
-                    // the status is unchanged, the deadline is checked on the next refresh
-                    txn.update_batch_transfer(&mut updated_batch_transfer)?;
-                    return Ok(None);
-                }
-                fail_if_past_deadline(self)
-            }
+                )?,
+            _ => false,
+        };
+        if released {
+            updated_batch_transfer.status = ActiveValue::Set(TransferStatus::WaitingConfirmations);
+            return Ok(Some(
+                txn.update_batch_transfer(&mut updated_batch_transfer)?,
+            ));
         }
+        // still waiting on the other recipients (or a non-compliant proxy, or one that released
+        // another TX)
+        if deadline_changed {
+            // the status is unchanged, the deadline is checked on the next refresh
+            txn.update_batch_transfer(&mut updated_batch_transfer)?;
+            return Ok(None);
+        }
+        fail_if_past_deadline(self)
     }
 
     fn refresh_impl(
