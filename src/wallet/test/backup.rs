@@ -201,6 +201,64 @@ fn fail() {
     );
 }
 
+#[test]
+#[parallel]
+fn failed_backup_without_backup_info() {
+    let data_dir = PrivateDataDir::new();
+    let party = offline_party!(data_dir.wallet(true, None));
+    let backup_path = data_dir.sub_path("existing_backup");
+    fs::write(&backup_path, b"existing backup").unwrap();
+    assert!(party.db_backup_info_opt().is_none());
+
+    let result = party.wallet.backup(backup_path.to_str().unwrap(), PASSWORD);
+    assert!(matches!(result, Err(Error::FileAlreadyExists { .. })));
+    assert!(party.db_backup_info_opt().is_none());
+    assert!(!party.wallet.backup_info().unwrap());
+}
+
+#[test]
+#[parallel]
+fn failed_backup_preserves_backup_info() {
+    for previous_backup in [false, true] {
+        let data_dir = PrivateDataDir::new();
+        let mut party = offline_party!(data_dir.wallet(true, None));
+        let backup_path = data_dir.sub_path("backup");
+        party.wallet.get_address().unwrap();
+        if previous_backup {
+            party
+                .wallet
+                .backup_customize(
+                    backup_path.to_str().unwrap(),
+                    PASSWORD,
+                    Some(ScryptParams::new(Some(1), Some(1), Some(1))),
+                )
+                .unwrap();
+            assert!(!party.wallet.backup_info().unwrap());
+            party.wallet.get_address().unwrap();
+        } else {
+            fs::write(&backup_path, b"existing backup").unwrap();
+        }
+        let backup_info_before = party.db_backup_info();
+        assert!(party.wallet.backup_info().unwrap());
+
+        // Failure before archiving must restore the previous backup timestamp.
+        let result = party.wallet.backup(backup_path.to_str().unwrap(), PASSWORD);
+        assert!(matches!(result, Err(Error::FileAlreadyExists { .. })));
+        assert_eq!(party.db_backup_info(), backup_info_before);
+        assert!(party.wallet.backup_info().unwrap());
+
+        // Invalid scrypt parameters fail after the wallet data has been archived.
+        let result = party.wallet.backup_customize(
+            data_dir.sub_path("invalid_params").to_str().unwrap(),
+            PASSWORD,
+            Some(ScryptParams::new(Some(0), Some(0), Some(0))),
+        );
+        assert!(matches!(result, Err(Error::Internal { .. })));
+        assert_eq!(party.db_backup_info(), backup_info_before);
+        assert!(party.wallet.backup_info().unwrap());
+    }
+}
+
 #[cfg(feature = "electrum")]
 #[test]
 #[parallel]

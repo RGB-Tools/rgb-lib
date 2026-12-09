@@ -88,6 +88,8 @@ pub trait WalletBackup: WalletCore {
                 let txn = self.database().begin_transaction()?;
                 if let Some(prev_backup_info) = prev_backup_info {
                     let mut prev_backup_info: DbBackupInfoActMod = prev_backup_info.into();
+                    // Model conversion marks fields unchanged; force the timestamp to be restored.
+                    prev_backup_info.last_backup_timestamp.reset();
                     txn.update_backup_info(&mut prev_backup_info)?;
                 } else {
                     txn.del_backup_info()?;
