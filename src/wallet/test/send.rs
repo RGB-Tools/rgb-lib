@@ -2946,6 +2946,129 @@ fn invalid_ack_signature_fails_once_expired() {
 #[cfg(feature = "electrum")]
 #[test]
 #[parallel]
+fn malformed_ack_signature_fails_once_expired() {
+    bad_ack_signature(|tid| serde_json::json!({ (tid): "not hex" }), false);
+}
+
+#[cfg(feature = "electrum")]
+#[test]
+#[parallel]
+fn odd_length_ack_signature_completes_if_broadcast() {
+    bad_ack_signature(|tid| serde_json::json!({ (tid): "0" }), true);
+}
+
+#[cfg(feature = "electrum")]
+#[test]
+#[parallel]
+fn missing_ack_signature_completes_if_broadcast() {
+    bad_ack_signature(|_| serde_json::json!({}), true);
+}
+
+// `signatures` builds, from the transfer ID, the `signatures` map of the ack.get response
+#[cfg(feature = "electrum")]
+fn bad_ack_signature(signatures: impl FnOnce(&str) -> Value, broadcast: bool) {
+    initialize();
+
+    let skew_margin: u32 = 5;
+    let retention_grace: u32 = 10;
+    MOCK_CLOCK_SKEW_MARGIN.replace(Some(skew_margin));
+    MOCK_RETENTION_GRACE.replace(Some(retention_grace));
+    MOCK_MIN_RETENTION_GRACE.replace(Some(0));
+
+    let mut party = get_funded_party!();
+    let mut rcv_party = get_funded_party!();
+    let asset = party.issue_asset_nia(None);
+    let receive_data = rcv_party.blind_receive();
+    let recipient_map =
+        blind_recipient_map(&asset.asset_id, &receive_data, Assignment::Fungible(66));
+    let (mut server, _forward_mock, sender_endpoint) = proxy_failing("ack.get", false, -32000);
+    // a short expiration is only needed to wait it out
+    let expiration = if broadcast {
+        default_send_expiration() as i64
+    } else {
+        now().unix_timestamp() + 20
+    };
+    let send_result = party
+        .wallet
+        .send(
+            party.online,
+            recipient_map,
+            false,
+            FEE_RATE,
+            MIN_CONFIRMATIONS,
+            expiration as u64,
+            Some(sender_endpoint),
+        )
+        .unwrap();
+    let txid = send_result.txid;
+    let batch_transfer_idx = send_result.batch_transfer_idx;
+    let transfer_id = party.transfer_id_sender(&txid);
+    // override ack.get with an ACK whose signature is missing or cannot be decoded, while
+    // forwarding the remaining calls so the recipient can still obtain and broadcast the signed TX
+    let signatures = signatures(&transfer_id);
+    let ack_mock = server
+        .mock("POST", "/json-rpc")
+        .match_body(mockito::Matcher::PartialJson(serde_json::json!({
+            "method": "ack.get"
+        })))
+        .with_body(
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": null,
+                "result": {
+                    "acks": { (transfer_id): true },
+                    "signatures": signatures
+                }
+            })
+            .to_string(),
+        )
+        .expect_at_least(1)
+        .create();
+
+    let assert_waiting = |party: &mut SinglesigParty| {
+        let refreshed = party.refresh_result(None, &[]).unwrap();
+        assert!(matches!(
+            refreshed[&batch_transfer_idx].failure,
+            Some(Error::InvalidContentSignature)
+        ));
+        let result = party.fail_transfers(Some(batch_transfer_idx), false, false);
+        assert!(matches!(result, Err(Error::CannotFailBatchTransfer)));
+        assert!(!party.fail_transfers_all());
+        assert!(
+            party.check_test_transfer_status_sender(&txid, TransferStatus::WaitingCounterparty)
+        );
+    };
+    assert_waiting(&mut party);
+    if broadcast {
+        rcv_party.wait_for_refresh(None);
+        assert!(rcv_party.check_test_transfer_status_recipient(
+            &receive_data.recipient_id,
+            TransferStatus::WaitingConfirmations
+        ));
+        let refreshed = party.refresh_result(None, &[]).unwrap();
+        assert!(refreshed[&batch_transfer_idx].failure.is_none());
+        assert_eq!(
+            refreshed[&batch_transfer_idx].updated_status,
+            Some(TransferStatus::WaitingConfirmations)
+        );
+    } else {
+        let sleep_until = |timestamp: i64| {
+            let sleep_secs = std::cmp::max(timestamp - now().unix_timestamp(), 0) as u64;
+            std::thread::sleep(Duration::from_secs(sleep_secs));
+        };
+        // expiration alone is insufficient: wait through the proxy retention grace and skew
+        sleep_until(expiration + i64::from(skew_margin) + 2);
+        assert_waiting(&mut party);
+        sleep_until(expiration + i64::from(retention_grace) + i64::from(skew_margin) + 2);
+        assert!(party.fail_transfers_single(batch_transfer_idx));
+        assert!(party.check_test_transfer_status_sender(&txid, TransferStatus::Failed));
+    }
+    ack_mock.assert();
+}
+
+#[cfg(feature = "electrum")]
+#[test]
+#[parallel]
 fn recipient_refuses_tampered_consignment() {
     initialize();
 

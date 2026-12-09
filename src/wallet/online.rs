@@ -377,9 +377,16 @@ fn paying_mint_opid(
 /// it dropped its data): the ACKs cannot be retrieved anymore, so the caller falls back to
 /// checking whether the TX was broadcast. That case returns `Ok(())`. Any other proxy response
 /// cannot be unambiguously interpreted safely and is surfaced as an error.
+///
+/// An invalid content signature is not a valid answer to `ack.get`, which carries no content, so
+/// it's surfaced as a generic proxy error: [`Error::InvalidContentSignature`] is only returned
+/// for a batch settled as untrusted (see `settle_untrusted_batch`), which is what denying its
+/// fail relies upon.
 fn check_get_ack_error(err: JsonRpcError) -> Result<(), Error> {
+    let details = err.details();
     match map_proxy_error(err) {
         Error::OperationNotFound => Ok(()),
+        Error::InvalidContentSignature => Err(Error::Proxy { details }),
         e => Err(e),
     }
 }
@@ -4708,7 +4715,7 @@ pub trait WalletOnline: WalletOffline {
                 }
                 let tte_data = txn.get_transfer_transport_endpoints_data(transfer.idx)?;
                 // a transfer with no transport endpoints at all has nothing to poll; recipients that
-                // never responded on the proxy are filtered out below by the missing ACK/signature
+                // never responded on the proxy are filtered out below by the missing ACK
                 if tte_data.is_empty() {
                     continue;
                 }
@@ -4728,9 +4735,7 @@ pub trait WalletOnline: WalletOffline {
                 debug!(self.logger(), "Transfer ID: {transfer_id}");
                 // a transfer absent from the response has not been responded to yet (its ACK/NACK
                 // data was already fetched in bulk above)
-                let ack = ack_data.acks.get(&transfer_id).copied();
-                let sig = ack_data.signatures.get(&transfer_id).cloned();
-                let (Some(ack), Some(sig_hex)) = (ack, sig) else {
+                let Some(ack) = ack_data.acks.get(&transfer_id).copied() else {
                     continue;
                 };
 
@@ -4750,9 +4755,16 @@ pub trait WalletOnline: WalletOffline {
                             details: s!("missing consignment hash"),
                         })?;
                 let digest = Self::ack_digest(&transfer_id, ack, &consignment_hash);
-                let sig_bytes =
-                    hex::decode(&sig_hex).map_err(|_| Error::InvalidContentSignature)?;
-                if !verify_ed25519(&vk, &digest, &sig_bytes) {
+                // an ACK/NACK must come with the recipient's signature: a missing or malformed one
+                // is handled like one that doesn't verify
+                let sig_bytes = ack_data
+                    .signatures
+                    .as_ref()
+                    .and_then(|signatures| signatures.get(&transfer_id))
+                    .and_then(|sig_hex| sig_hex.as_deref())
+                    .and_then(|sig_hex| hex::decode(sig_hex).ok())
+                    .filter(|sig_bytes| verify_ed25519(&vk, &digest, sig_bytes));
+                let Some(sig_bytes) = sig_bytes else {
                     // the proxy served an ACK the recipient never signed, so it is corrupt or
                     // forging ACKs and nothing it says can be trusted. The batch cannot be failed
                     // right away either, as the proxy may have released the TX and ack.clean would
@@ -4767,7 +4779,7 @@ pub trait WalletOnline: WalletOffline {
                             Error::InvalidContentSignature,
                         )
                         .map(Some);
-                }
+                };
 
                 let mut updated_transfer: DbTransferActMod = transfer.clone().into();
                 updated_transfer.ack = ActiveValue::Set(Some(ack));
@@ -9376,14 +9388,14 @@ pub trait RgbWalletOpsOnline: RgbWalletOpsOffline + WalletOnline {
     /// case they proceed to wait for confirmations). A transfer waiting for the counterparty's
     /// broadcast is only failed once expired, as the counterparty may still broadcast until then.
     ///
-    /// An outgoing transfer whose sender proxy no longer knows the operation, or serves an ACK
-    /// with an invalid signature (the refresh then reports [`Error::InvalidContentSignature`] for
-    /// it), is failed once its broadcast deadline (its expiration plus the sender proxy retention
-    /// grace) has passed on the proxy's clock as well (a fixed clock skew margin is added), unless
-    /// its TX is found on-chain first, in which case it proceeds to wait for confirmations. While
-    /// waiting, the refresh reports [`Error::OperationNotFound`] for a transfer the proxy no longer
-    /// knows. This accepts the residual risk of a recipient that obtained the TX broadcasting it
-    /// later.
+    /// An outgoing transfer whose sender proxy no longer knows the operation, or serves an ACK with
+    /// an invalid or missing signature (the refresh then reports [`Error::InvalidContentSignature`]
+    /// for it), is failed once its broadcast deadline (its expiration plus the sender proxy
+    /// retention grace) has passed on the proxy's clock as well (a fixed clock skew margin is
+    /// added), unless its TX is found on-chain first, in which case it proceeds to wait for
+    /// confirmations. While waiting, the refresh reports [`Error::OperationNotFound`] for a
+    /// transfer the proxy no longer knows. This accepts the residual risk of a recipient that
+    /// obtained the TX broadcasting it later.
     ///
     /// An incoming transfer whose signed TX is released via the sender proxy is NACKed if the
     /// sender proxy retention grace is shorter than a minimum (1 day). Its TX is broadcast as soon
@@ -9463,6 +9475,11 @@ mod tests {
         );
         assert_matches!(
             check_get_ack_error(proxy_error(-500)).unwrap_err(),
+            Error::Proxy { .. }
+        );
+        // not a valid answer to ack.get: not to be mistaken for a batch settled as untrusted
+        assert_matches!(
+            check_get_ack_error(proxy_error(-503)).unwrap_err(),
             Error::Proxy { .. }
         );
     }
