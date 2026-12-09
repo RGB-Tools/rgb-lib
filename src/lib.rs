@@ -565,8 +565,8 @@ use crate::wallet::test::RestorePermissions;
 #[cfg(feature = "_online")]
 #[cfg(test)]
 use crate::wallet::test::{
-    accept_multiple_allocations, count_received_consignment_validation, mock_chain_tx,
-    mock_clock_skew_margin, mock_confirmation_margin, mock_get_consignment_fail,
+    accept_multiple_allocations, count_received_consignment_validation, mock_broadcast_fail,
+    mock_chain_tx, mock_clock_skew_margin, mock_confirmation_margin, mock_get_consignment_fail,
     mock_hub_accept_pending, mock_input_unspents, mock_local_version, mock_max_transport_endpoints,
     mock_max_utxo_asset_allocations, mock_min_retention_grace, mock_mint_kept_amount,
     mock_retention_grace, mock_send_end_crash, mock_spam_hidden_spends,

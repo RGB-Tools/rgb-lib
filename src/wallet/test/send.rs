@@ -7839,13 +7839,20 @@ fn max_fee_exceeded_common(
         HashMap::from([(
             transfer_idx - 1,
             RefreshedTransfer {
-                updated_status: None,
-                failure: Some(Error::MaxFeeExceeded {
-                    txid: send_result.txid.clone()
-                }),
+                updated_status: Some(TransferStatus::WaitingConfirmations),
+                failure: None,
             }
         )])
     );
+    assert!(matches!(
+        rcv_party.wallet.fail_transfers(
+            rcv_party.online,
+            Some(receive_data.batch_transfer_idx),
+            false,
+            false
+        ),
+        Err(Error::CannotFailBatchTransfer)
+    ));
     let result = party.refresh_result(None, &[]).unwrap();
     assert_eq!(
         result,
@@ -7985,14 +7992,19 @@ fn min_relay_fee_common(
         .unwrap();
     assert!(!send_result.txid.is_empty());
 
-    // ACK transfer: the recipients post their ACKs; in v1.0 the recipient also broadcasts the
-    // released TX, which hits the same fee error, so a single tolerant refresh is used here (the
-    // sender-side failure is what this test asserts below)
-    let changed = rcv_party
-        .refresh_result(None, &[])
-        .unwrap()
-        .transfers_changed();
-    assert!(changed);
+    // The last ACK releases the TX and its broadcast hits the fee error. Acceptance is retained;
+    // the other receives fetch the released TX from WaitingBroadcast on their next refresh.
+    let result = rcv_party.refresh_result(None, &[]).unwrap();
+    assert!(result.transfers_changed());
+    assert!(result.values().all(|r| r.failure.is_none()));
+    let result = rcv_party.refresh_result(None, &[]).unwrap();
+    assert!(result.values().all(|r| r.failure.is_none()));
+    assert!(
+        rcv_party
+            .db_batch_transfers()
+            .iter()
+            .all(|b| b.status == TransferStatus::WaitingConfirmations)
+    );
     let result = party.refresh_result(None, &[]).unwrap();
     assert_eq!(
         result,
@@ -8059,6 +8071,263 @@ fn min_relay_fee_esplora() {
     let asset = party.issue_asset_nia(None);
 
     min_relay_fee_common(&asset.asset_id, &mut party, &mut rcv_party, 3);
+}
+
+/// Send `AMOUNT_SMALL` of a new NIA to `receive_data`, a blind receive if `blind`, at `fee_rate`.
+/// Returns the asset ID, the signed TX and the result of `send_end`.
+#[cfg(feature = "electrum")]
+fn send_to_receive(
+    party: &mut SinglesigParty,
+    receive_data: &ReceiveData,
+    blind: bool,
+    donation: bool,
+    fee_rate: u64,
+) -> (String, BdkTransaction, Result<OperationResult, Error>) {
+    let asset = party.issue_asset_nia(None);
+    let recipient_map = HashMap::from([(
+        asset.asset_id.clone(),
+        vec![Recipient {
+            assignment: Assignment::Fungible(AMOUNT_SMALL),
+            recipient_id: receive_data.recipient_id.clone(),
+            public_key: Some(receive_data.public_key.clone()),
+            expiration_timestamp: Some(receive_data.expiration_timestamp),
+            encryption: Encryption::Optional,
+            witness_data: (!blind).then_some(WitnessData {
+                amount_sat: 1000,
+                blinding: None,
+            }),
+            transport_endpoints: TRANSPORT_ENDPOINTS.clone(),
+        }],
+    )]);
+    let begin = party
+        .wallet
+        .send_begin(
+            party.online,
+            recipient_map,
+            donation,
+            fee_rate,
+            MIN_CONFIRMATIONS,
+            default_send_expiration(),
+            Some(PROXY_ENDPOINT.clone()),
+            false,
+        )
+        .unwrap();
+    let signed_psbt = party.wallet.sign_psbt(begin.psbt, None).unwrap();
+    let tx = Psbt::from_str(&signed_psbt)
+        .unwrap()
+        .extract_tx_unchecked_fee_rate();
+    let res = party.wallet.send_end(party.online, signed_psbt);
+    (asset.asset_id, tx, res)
+}
+
+/// [`send_to_receive`] at a fee rate above the broadcast fee cap of the nodes.
+#[cfg(feature = "electrum")]
+fn send_above_fee_cap(
+    party: &mut SinglesigParty,
+    receive_data: &ReceiveData,
+    blind: bool,
+    donation: bool,
+) -> (String, BdkTransaction, Result<OperationResult, Error>) {
+    // a send only spends colored UTXOs, so they must be able to pay the fee
+    (0..9).for_each(|_| fund_wallet(party.get_address()));
+    party.create_utxos(false, Some(20), Some(u32::MAX / 100), FEE_RATE, None);
+    send_to_receive(party, receive_data, blind, donation, 20000)
+}
+
+#[cfg(feature = "electrum")]
+#[test]
+#[serial]
+fn fee_error_after_ack_settles_when_broadcast_elsewhere() {
+    initialize();
+
+    for blind in [false, true] {
+        let mut party = get_funded_party!();
+        let mut rcv_party = get_funded_party!();
+        let receive_data = if blind {
+            rcv_party.blind_receive()
+        } else {
+            rcv_party.witness_receive()
+        };
+        let (asset_id, tx, res) = send_above_fee_cap(&mut party, &receive_data, blind, false);
+        res.unwrap();
+
+        // failing the receive first ACKs it, which releases the TX with a broadcast deadline: the
+        // fee error of the recipient's own broadcast must not fail it, as the TX can still be
+        // broadcast elsewhere
+        assert!(matches!(
+            rcv_party.wallet.fail_transfers(
+                rcv_party.online,
+                Some(receive_data.batch_transfer_idx),
+                false,
+                false
+            ),
+            Err(Error::CannotFailBatchTransfer)
+        ));
+        assert_eq!(
+            rcv_party.transfer_status_recipient(&receive_data.recipient_id),
+            TransferStatus::WaitingConfirmations
+        );
+
+        // a node without a fee cap broadcasts the TX
+        let raw_tx = hex::encode(bdk_wallet::bitcoin::consensus::serialize(&tx));
+        assert_eq!(
+            miner_cli(&["sendrawtransaction", &raw_tx, "0"]),
+            tx.compute_txid().to_string()
+        );
+        mine(false);
+        rcv_party.wait_for_transfer_status_recipient(
+            None,
+            &receive_data.recipient_id,
+            TransferStatus::Settled,
+        );
+        assert_eq!(rcv_party.get_asset_balance(&asset_id).settled, AMOUNT_SMALL);
+    }
+}
+
+#[cfg(feature = "electrum")]
+#[test]
+#[serial]
+fn broadcast_error_after_ack_with_deadline_is_retried() {
+    initialize();
+
+    let mut party = get_funded_party!();
+    let mut rcv_party = get_empty_party!();
+    let receive_data = rcv_party.witness_receive();
+    let (asset_id, _, res) = send_to_receive(&mut party, &receive_data, false, false, FEE_RATE);
+    res.unwrap();
+
+    // the TX released by the sender proxy has a broadcast deadline, by which the receive is failed
+    // if the TX doesn't confirm: until then it's kept after any broadcast error
+    MOCK_BROADCAST_FAILURES.replace(1);
+    let result = rcv_party.refresh_result(None, &[]).unwrap();
+    assert_eq!(MOCK_BROADCAST_FAILURES.take(), 0);
+    assert_eq!(
+        result[&receive_data.batch_transfer_idx],
+        RefreshedTransfer {
+            updated_status: Some(TransferStatus::WaitingConfirmations),
+            failure: None,
+        }
+    );
+    let batch_transfer = rcv_party
+        .db_batch_transfers()
+        .into_iter()
+        .find(|bt| bt.idx == receive_data.batch_transfer_idx)
+        .unwrap();
+    assert!(batch_transfer.broadcast_deadline.is_some());
+
+    // the sender doesn't refresh, so only the recipient's next attempt can broadcast the TX
+    let result = rcv_party.refresh_result(None, &[]).unwrap();
+    assert_eq!(
+        result[&receive_data.batch_transfer_idx],
+        RefreshedTransfer {
+            updated_status: None,
+            failure: None,
+        }
+    );
+    mine(false);
+    rcv_party.wait_for_transfer_status_recipient(
+        None,
+        &receive_data.recipient_id,
+        TransferStatus::Settled,
+    );
+    assert_eq!(rcv_party.get_asset_balance(&asset_id).settled, AMOUNT_SMALL);
+}
+
+#[cfg(feature = "electrum")]
+#[test]
+#[serial]
+fn broadcast_error_after_ack_without_deadline_fails_refresh() {
+    initialize();
+
+    let mut party = get_funded_party!();
+    let mut rcv_party = get_empty_party!();
+    let receive_data = rcv_party.witness_receive();
+    let (asset_id, _, res) = send_to_receive(&mut party, &receive_data, false, true, FEE_RATE);
+    res.unwrap();
+
+    // a donation has no broadcast deadline: the error fails the refresh, leaving the receive as it
+    // was for the next refresh to try again
+    MOCK_BROADCAST_FAILURES.replace(1);
+    let result = rcv_party.refresh_result(None, &[]).unwrap();
+    assert_eq!(MOCK_BROADCAST_FAILURES.take(), 0);
+    let refreshed = &result[&receive_data.batch_transfer_idx];
+    assert_eq!(refreshed.updated_status, None);
+    assert!(matches!(
+        refreshed.failure,
+        Some(Error::FailedBroadcast { .. })
+    ));
+    assert_eq!(
+        rcv_party.transfer_status_recipient(&receive_data.recipient_id),
+        TransferStatus::WaitingCounterparty
+    );
+    assert_eq!(
+        rcv_party
+            .get_test_transfer_recipient(&receive_data.recipient_id)
+            .ack,
+        None
+    );
+
+    // the next refresh accepts the receive
+    let result = rcv_party.refresh_result(None, &[]).unwrap();
+    assert_eq!(
+        result[&receive_data.batch_transfer_idx],
+        RefreshedTransfer {
+            updated_status: Some(TransferStatus::WaitingConfirmations),
+            failure: None,
+        }
+    );
+    mine(false);
+    rcv_party.wait_for_transfer_status_recipient(
+        None,
+        &receive_data.recipient_id,
+        TransferStatus::Settled,
+    );
+    assert_eq!(rcv_party.get_asset_balance(&asset_id).settled, AMOUNT_SMALL);
+}
+
+#[cfg(feature = "electrum")]
+#[test]
+#[serial]
+fn fee_error_without_deadline_cannot_fail_before_expiration() {
+    initialize();
+
+    let mut party = get_funded_party!();
+    let mut rcv_party = get_empty_party!();
+    let receive_data = rcv_party.witness_receive();
+    let (asset_id, tx, res) = send_above_fee_cap(&mut party, &receive_data, false, true);
+    // the consignment, carrying the signed TX, is posted before the sender broadcasts the TX
+    assert!(matches!(res, Err(Error::MaxFeeExceeded { .. })));
+
+    // a donation has no broadcast deadline: the fee error of the recipient's broadcast fails the
+    // refresh, while the TX can still be broadcast elsewhere, so the receive can't be failed until
+    // it expires
+    assert!(matches!(
+        rcv_party.wallet.fail_transfers(
+            rcv_party.online,
+            Some(receive_data.batch_transfer_idx),
+            false,
+            false
+        ),
+        Err(Error::MaxFeeExceeded { .. })
+    ));
+    assert_eq!(
+        rcv_party.transfer_status_recipient(&receive_data.recipient_id),
+        TransferStatus::WaitingCounterparty
+    );
+
+    // a node without a fee cap broadcasts the TX
+    let raw_tx = hex::encode(bdk_wallet::bitcoin::consensus::serialize(&tx));
+    assert_eq!(
+        miner_cli(&["sendrawtransaction", &raw_tx, "0"]),
+        tx.compute_txid().to_string()
+    );
+    mine(false);
+    rcv_party.wait_for_transfer_status_recipient(
+        None,
+        &receive_data.recipient_id,
+        TransferStatus::Settled,
+    );
+    assert_eq!(rcv_party.get_asset_balance(&asset_id).settled, AMOUNT_SMALL);
 }
 
 #[cfg(feature = "electrum")]
@@ -12205,7 +12474,23 @@ fn hostile_sender_proxy_expiration() {
         .txid;
     assert!(!txid.is_empty());
 
-    // the recipient ACKs and obtains the TX
+    // the recipient ACKs and obtains the TX, but, without a broadcast deadline, a failed broadcast
+    // of it fails the refresh, leaving the receive as it was for the next refresh to try again
+    MOCK_BROADCAST_FAILURES.replace(1);
+    let refresh_res = rcv_party.refresh_result(None, &[]).unwrap();
+    assert_eq!(MOCK_BROADCAST_FAILURES.take(), 0);
+    let refreshed = &refresh_res[&receive_data.batch_transfer_idx];
+    assert!(matches!(
+        refreshed.failure,
+        Some(Error::FailedBroadcast { .. })
+    ));
+    assert!(refreshed.updated_status.is_none());
+    assert!(rcv_party.check_test_transfer_status_recipient(
+        &receive_data.recipient_id,
+        TransferStatus::WaitingCounterparty
+    ));
+
+    // the recipient ACKs again and obtains the TX
     rcv_party.wait_for_refresh(None);
     assert!(rcv_party.check_test_transfer_status_recipient(
         &receive_data.recipient_id,

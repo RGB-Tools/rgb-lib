@@ -220,7 +220,7 @@ pub(crate) trait OfflineSigParty {
         bak_info
     }
 
-    #[cfg(feature = "electrum")]
+    #[cfg(feature = "_online")]
     fn db_batch_transfers(&self) -> Vec<DbBatchTransfer> {
         let txn = self.wlt().database().begin_transaction().unwrap();
         let batch_transfers = txn.iter_batch_transfers().unwrap();

@@ -415,6 +415,12 @@ pub trait WalletOnline: WalletOffline {
 
     fn broadcast_tx(&self, tx: BdkTransaction) -> Result<BdkTransaction, Error> {
         let txid = tx.compute_txid().to_string();
+        #[cfg(test)]
+        if mock_broadcast_fail() {
+            return Err(Error::FailedBroadcast {
+                details: s!("mocked broadcast failure"),
+            });
+        }
         let indexer = self.indexer();
         match indexer.broadcast(&tx) {
             Ok(_) => {
@@ -1073,7 +1079,12 @@ pub trait WalletOnline: WalletOffline {
             &[],
             true,
         ) {
-            Err(Error::MinFeeNotMet { txid: _ }) | Err(Error::MaxFeeExceeded { txid: _ }) => {
+            // our own broadcast of an outgoing TX was refused for its fee. An incoming TX may
+            // still be broadcast by others (released by the sender proxy, or carried by a
+            // donation's consignment): it's handled below, failing the transfer only once expired
+            Err(Error::MinFeeNotMet { txid: _ }) | Err(Error::MaxFeeExceeded { txid: _ })
+                if !batch_transfer.incoming =>
+            {
                 Ok(None)
             }
             // the sender proxy lost the operation or serves an invalid ACK signature: the
@@ -1720,6 +1731,11 @@ pub trait WalletOnline: WalletOffline {
 
     /// Decrypt the released signed TX, verify it, save it so it can be broadcast again until the
     /// broadcast deadline (v1.0-changes-spec.md 6.4) and broadcast it.
+    ///
+    /// With a broadcast deadline, a failed broadcast doesn't fail the refresh: the ACK released the
+    /// TX, which the sender may still broadcast, and `wait_confirmations` broadcasts it again until
+    /// the deadline, failing the transfer if it isn't confirmed by then. Without one, the error is
+    /// returned and the transfer can only be failed once expired (see `try_fail_batch_transfer`).
     fn broadcast_received_tx(
         &self,
         transfer: &DbTransfer,
@@ -1727,6 +1743,7 @@ pub trait WalletOnline: WalletOffline {
         signed_tx_hash: &str,
         sender_pubkey_hex: &str,
         recipient_seed: &[u8],
+        has_broadcast_deadline: bool,
     ) -> Result<(), Error> {
         let enc = general_purpose::STANDARD
             .decode(signed_tx_b64)
@@ -1743,8 +1760,17 @@ pub trait WalletOnline: WalletOffline {
                 details: e.to_string(),
             })?;
         atomic_write(&self.get_received_signed_tx_path(transfer), &tx_bytes)?;
-        self.broadcast_tx(tx)?;
-        Ok(())
+        match self.broadcast_tx(tx) {
+            Ok(_) => Ok(()),
+            Err(e) if has_broadcast_deadline => {
+                warn!(
+                    self.logger(),
+                    "Failed to broadcast the released TX, will retry until the broadcast deadline: {e}"
+                );
+                Ok(())
+            }
+            Err(e) => Err(e),
+        }
     }
 
     /// Broadcast again the signed TX released to a recipient, if saved, e.g. after it was evicted
@@ -2388,13 +2414,15 @@ pub trait WalletOnline: WalletOffline {
 
                 // the shared deadline for broadcasting the TX, after which (plus a confirmation
                 // margin) the transfer is failed if the TX is not confirmed
+                let mut has_broadcast_deadline = false;
                 if let Some(grace) = retention_grace {
-                    updated_batch_transfer.broadcast_deadline =
-                        ActiveValue::Set(broadcast_deadline(
-                            res.expires_at.as_deref(),
-                            grace,
-                            batch_transfer.expiration,
-                        ));
+                    let deadline = broadcast_deadline(
+                        res.expires_at.as_deref(),
+                        grace,
+                        batch_transfer.expiration,
+                    );
+                    has_broadcast_deadline = deadline.is_some();
+                    updated_batch_transfer.broadcast_deadline = ActiveValue::Set(deadline);
                 }
 
                 match (res.signed_tx, res.signed_tx_hash, res.sender_pk) {
@@ -2406,6 +2434,7 @@ pub trait WalletOnline: WalletOffline {
                             &signed_tx_hash,
                             &sender_pubkey,
                             recipient_seed,
+                            has_broadcast_deadline,
                         )?;
                         updated_batch_transfer.status =
                             ActiveValue::Set(TransferStatus::WaitingConfirmations);
@@ -5390,6 +5419,7 @@ pub trait WalletOnline: WalletOffline {
                     &signed_tx_hash,
                     &sender_pubkey,
                     &recipient_seed,
+                    batch_transfer.broadcast_deadline.is_some() || deadline_changed,
                 )?;
                 updated_batch_transfer.status =
                     ActiveValue::Set(TransferStatus::WaitingConfirmations);
@@ -9241,6 +9271,11 @@ pub trait RgbWalletOpsOnline: RgbWalletOpsOffline + WalletOnline {
     /// An outgoing transfer is considered expired only once its expiration has passed on the
     /// sender proxy's clock as well (a fixed clock skew margin is added), as the proxy may release
     /// its TX until then.
+    ///
+    /// If refreshing the transfer fails, the error is returned until the transfer has expired:
+    /// e.g. a receive whose TX the wallet's node refuses for its fee ([`Error::MinFeeNotMet`],
+    /// [`Error::MaxFeeExceeded`]) can't be failed before then, as the TX may still be broadcast
+    /// elsewhere.
     ///
     /// A mint, either sent and not ended yet or received and checked (see
     /// [`get_received_mint`](RgbWalletOpsOffline::get_received_mint)), doesn't expire by a

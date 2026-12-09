@@ -292,6 +292,7 @@ thread_local! {
     pub(crate) static MOCK_MINT_KEPT_AMOUNT: RefCell<Option<u64>> = const { RefCell::new(None) };
     pub(crate) static MOCK_GET_CONSIGNMENT_FAILURES: RefCell<u32> = const { RefCell::new(0) };
     pub(crate) static MOCK_TRANSFER_DELETE_FAILURES: RefCell<u32> = const { RefCell::new(0) };
+    pub(crate) static MOCK_BROADCAST_FAILURES: RefCell<u32> = const { RefCell::new(0) };
 }
 
 #[cfg(feature = "_online")]
@@ -675,6 +676,16 @@ pub fn mock_get_consignment_fail() -> bool {
 #[cfg(feature = "_online")]
 pub fn mock_transfer_delete_fail() -> bool {
     MOCK_TRANSFER_DELETE_FAILURES.with_borrow_mut(|n| {
+        let fail = *n > 0;
+        *n = n.saturating_sub(1);
+        fail
+    })
+}
+
+// simulate a broadcast failing with an error that is not a fee error, for the number of times set
+#[cfg(feature = "_online")]
+pub fn mock_broadcast_fail() -> bool {
+    MOCK_BROADCAST_FAILURES.with_borrow_mut(|n| {
         let fail = *n > 0;
         *n = n.saturating_sub(1);
         fail
