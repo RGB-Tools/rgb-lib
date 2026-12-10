@@ -2456,6 +2456,12 @@ impl MultisigWallet {
     /// If `donation` is false, all recipients will need to ACK the transfer before the transaction
     /// is broadcast.
     ///
+    /// <div class="warning">Warning: donation transfers are less safe than standard transfers
+    /// because the Bitcoin transaction is broadcast without confirmation that the recipients have
+    /// successfully received and validated the consignment. This may result in irreversible asset
+    /// loss. Standard transfers (<tt>donation</tt> set to false) are recommended for
+    /// general-purpose payments.</div>
+    ///
     /// The `min_confirmations` number determines the minimum number of confirmations needed for
     /// the transaction anchoring the transfer for it to be considered final and move (while
     /// refreshing) to the [`TransferStatus::Settled`] status.
