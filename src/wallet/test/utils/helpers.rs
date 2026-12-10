@@ -663,6 +663,26 @@ pub(crate) fn witness_recipient_map(
     )])
 }
 
+/// A revealed seal on the given outpoint, with a random blinding.
+#[cfg(feature = "electrum")]
+pub(crate) fn seal_on(outpoint: &Outpoint) -> GraphSeal {
+    GraphSeal::new_random(RgbTxid::from_str(&outpoint.txid).unwrap(), outpoint.vout)
+}
+
+/// Save the given seal in the wallet of `party`, as a blind receive does, so that the wallet knows
+/// the concealed seal is its own.
+#[cfg(feature = "electrum")]
+pub(crate) fn store_secret_seal(party: &SinglesigParty, seal: GraphSeal) {
+    let txn = party.wallet.database().begin_transaction().unwrap();
+    party
+        .wallet
+        .rgb_stock(&txn)
+        .unwrap()
+        .store_secret_seal(seal)
+        .unwrap();
+    txn.commit().unwrap();
+}
+
 /// The script of the given regtest address.
 #[cfg(feature = "electrum")]
 pub(crate) fn script_of(address: &str) -> ScriptBuf {

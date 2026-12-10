@@ -1452,3 +1452,247 @@ fn fail_omitted_contract() {
             && d.contains(&asset_cfa.asset_id)
             && !d.contains(&asset_nia.asset_id));
 }
+
+/// A send prepared to test if the outputs of a fascia inspection are reported as the wallet's,
+/// with an outpoint of the wallet in each of these states.
+struct IsOursSend {
+    /// The PSBT of the send
+    psbt: Psbt,
+    /// The fascia of the send
+    fascia: Fascia,
+    /// The entropy the PSBT commits to the fascia with
+    entropy: u64,
+    /// An outpoint of the wallet that is not spent and that the send doesn't spend
+    unspent_outpoint: Outpoint,
+    /// An outpoint of the wallet that the send spends
+    input_outpoint: Outpoint,
+    /// An outpoint of the wallet that an earlier send already spent
+    spent_outpoint: Outpoint,
+}
+
+/// Issue a NIA asset with `party` and send part of it to `rcv_party` twice: the first send is
+/// completed and spends the UTXO of the issuance, the second one is only started. The second one
+/// is returned, it has one transition, with the change on an output of its own TX.
+fn is_ours_send(party: &mut SinglesigParty, rcv_party: &mut SinglesigParty) -> IsOursSend {
+    // the UTXO the asset is issued on, which the first send spends
+    let asset = party.issue_asset_nia(None);
+    let unspents = party.list_unspents(false);
+    let spent_outpoint = unspents
+        .iter()
+        .find(|u| {
+            u.rgb_allocations
+                .iter()
+                .any(|a| a.asset_id.as_ref() == Some(&asset.asset_id))
+        })
+        .unwrap()
+        .utxo
+        .outpoint
+        .clone();
+    let receive_data = rcv_party.blind_receive();
+    let recipient_map = blind_recipient_map(
+        &asset.asset_id,
+        &receive_data,
+        Assignment::Fungible(AMOUNT_SMALL),
+    );
+    party.send(recipient_map, FEE_RATE, None);
+    rcv_party.wait_for_refresh(None);
+    party.wait_for_refresh(Some(&asset.asset_id));
+    mine(false);
+    rcv_party.wait_for_refresh(None);
+    party.wait_for_refresh(Some(&asset.asset_id));
+    let unspents = party.list_unspents(false);
+    assert!(!unspents.iter().any(|u| u.utxo.outpoint == spent_outpoint));
+
+    // the second send, whose change is the wallet's
+    let receive_data = rcv_party.blind_receive();
+    let recipient_map = blind_recipient_map(
+        &asset.asset_id,
+        &receive_data,
+        Assignment::Fungible(AMOUNT_SMALL),
+    );
+    let res = party.send_begin_result(&recipient_map).unwrap();
+    let details = res.details;
+    let inspection = party
+        .wallet
+        .inspect_fascia(
+            res.psbt.clone(),
+            details.fascia_path.clone(),
+            Some(details.entropy),
+            MAX_FASCIA_SIZE,
+            MAX_FASCIA_BUNDLES,
+        )
+        .unwrap();
+    let change_is_ours: Vec<_> = inspection.operations[0].transitions[0]
+        .outputs
+        .iter()
+        .filter(|o| !o.is_concealed)
+        .map(|o| o.is_ours)
+        .collect();
+    assert_eq!(change_is_ours, vec![Some(true)]);
+    let psbt = Psbt::from_str(&res.psbt).unwrap();
+    let psbt_inputs: Vec<Outpoint> = psbt
+        .unsigned_tx
+        .input
+        .iter()
+        .map(|i| Outpoint::from(i.previous_output))
+        .collect();
+    let fascia = read_fascia(Path::new(&details.fascia_path)).unwrap();
+    assert_eq!(fascia.bundles().len(), 1);
+    let bundle = fascia.bundles().values().next().unwrap();
+    assert_eq!(bundle.known_transitions.len(), 1);
+    let unspent_outpoint = unspents
+        .iter()
+        .map(|u| &u.utxo)
+        .find(|u| u.colorable && u.exists && !psbt_inputs.contains(&u.outpoint))
+        .unwrap()
+        .outpoint
+        .clone();
+
+    IsOursSend {
+        psbt,
+        fascia,
+        entropy: details.entropy,
+        unspent_outpoint,
+        input_outpoint: psbt_inputs[0].clone(),
+        spent_outpoint,
+    }
+}
+
+/// Change the transition of the given send to put its change on `seal`, then inspect it with the
+/// wallet of `party` and return if the output on `seal` is reported as the wallet's. The PSBT
+/// commits to the changed transition, as it does when the wallet builds the operation.
+fn is_ours_with_change_seal(
+    party: &SinglesigParty,
+    send: &IsOursSend,
+    seal: BuilderSeal<GraphSeal>,
+) -> Option<bool> {
+    let (contract_id, bundle) = send.fascia.bundles().iter().next().unwrap();
+
+    // put the change on the given seal
+    let mut transition = bundle.known_transitions[0].transition.clone();
+    let Some(TypedAssigns::Fungible(assigns)) = transition.assignments.get(&OS_ASSET) else {
+        panic!("a NIA transfer assigns fungible state");
+    };
+    let mut assigns: Vec<_> = assigns.iter().cloned().collect();
+    let change = assigns
+        .iter_mut()
+        .find(|a| matches!(a.seal, BuilderSeal::Revealed(_)))
+        .unwrap();
+    change.seal = seal;
+    let assigns = TypedAssigns::Fungible(AssignVec::with(
+        NonEmptyVec::try_from_iter(assigns).unwrap(),
+    ));
+    transition.assignments.insert(OS_ASSET, assigns).unwrap();
+
+    // a bundle with the changed transition, which spends the same inputs, and a PSBT that
+    // commits to it, as the wallet building the operation does
+    let opid = transition.id();
+    let input_map: BTreeMap<_, _> = bundle
+        .input_map
+        .keys()
+        .map(|opout| (*opout, opid))
+        .collect();
+    let bundle = TransitionBundle {
+        input_map: Confined::from_checked(input_map),
+        known_transitions: NonEmptyVec::with(KnownTransition::new(opid, transition)),
+    };
+    let (psbt, changed_file) = commit_to_bundles(
+        &send.psbt,
+        &send.fascia,
+        send.entropy,
+        BTreeMap::from([(*contract_id, bundle)]),
+    );
+
+    // inspect it and find the output on the given seal
+    let inspection = party
+        .wallet
+        .inspect_fascia(
+            psbt.to_string(),
+            changed_file.path().to_string_lossy().to_string(),
+            Some(send.entropy),
+            MAX_FASCIA_SIZE,
+            MAX_FASCIA_BUNDLES,
+        )
+        .unwrap();
+    let is_on_seal = |o: &&RgbOutputInfo| match seal {
+        BuilderSeal::Revealed(seal) => {
+            o.txid.as_ref() == Some(&seal.txid.to_string()) && o.vout == Some(seal.vout.into_u32())
+        }
+        BuilderSeal::Concealed(secret_seal) => {
+            let beneficiary = Beneficiary::BlindedSeal(secret_seal);
+            o.recipient_id.as_ref()
+                == Some(&XChainNet::with(party.wallet.chain_net(), beneficiary).to_string())
+        }
+    };
+    let mut outputs = inspection.operations[0].transitions[0]
+        .outputs
+        .iter()
+        .filter(is_on_seal);
+    let output = outputs.next().unwrap();
+    assert!(outputs.next().is_none());
+    output.is_ours
+}
+
+/// An output on an outpoint of the wallet is reported as the wallet's only if the wallet can still
+/// spend it, so not if the outpoint is already spent, by another transaction or by the inspected
+/// one, as the state allocated to it would be lost.
+#[cfg(feature = "electrum")]
+#[test]
+#[parallel]
+fn is_ours_spent_outpoints() {
+    initialize();
+
+    // wallets
+    let mut party = get_funded_party!();
+    let mut rcv_party = get_funded_party!();
+
+    let send = is_ours_send(&mut party, &mut rcv_party);
+    let is_ours_on = |outpoint: &Outpoint| {
+        is_ours_with_change_seal(&party, &send, BuilderSeal::Revealed(seal_on(outpoint)))
+    };
+
+    // an unspent UTXO of the wallet the operation doesn't spend is the wallet's
+    assert_eq!(is_ours_on(&send.unspent_outpoint), Some(true));
+
+    // an outpoint the operation spends isn't
+    assert_eq!(is_ours_on(&send.input_outpoint), Some(false));
+
+    // an outpoint spent by the first send isn't
+    assert_eq!(is_ours_on(&send.spent_outpoint), Some(false));
+}
+
+/// The same as [`is_ours_spent_outpoints`], with the output on a concealed seal: the wallet knows
+/// the outpoint of a concealed seal it saved (as a blind receive does), so the output is the
+/// wallet's only if the wallet can still spend that outpoint. A concealed seal the wallet doesn't
+/// know is not the wallet's.
+#[cfg(feature = "electrum")]
+#[test]
+#[parallel]
+fn is_ours_spent_outpoints_concealed() {
+    initialize();
+
+    // wallets
+    let mut party = get_funded_party!();
+    let mut rcv_party = get_funded_party!();
+
+    let send = is_ours_send(&mut party, &mut rcv_party);
+    let is_ours_on = |outpoint: &Outpoint, store: bool| {
+        let seal = seal_on(outpoint);
+        if store {
+            store_secret_seal(&party, seal);
+        }
+        is_ours_with_change_seal(&party, &send, BuilderSeal::Concealed(seal.conceal()))
+    };
+
+    // a concealed seal the wallet doesn't know isn't the wallet's, even on its unspent UTXO
+    assert_eq!(is_ours_on(&send.unspent_outpoint, false), Some(false));
+
+    // an unspent UTXO of the wallet the operation doesn't spend is the wallet's
+    assert_eq!(is_ours_on(&send.unspent_outpoint, true), Some(true));
+
+    // an outpoint the operation spends isn't
+    assert_eq!(is_ours_on(&send.input_outpoint, true), Some(false));
+
+    // an outpoint spent by the first send isn't
+    assert_eq!(is_ours_on(&send.spent_outpoint, true), Some(false));
+}

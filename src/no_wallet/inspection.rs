@@ -65,7 +65,11 @@ pub struct RgbOutputInfo {
     /// The recipient ID of the blinded receive the output is allocated to (if the seal is
     /// concealed)
     pub recipient_id: Option<String>,
-    /// Whether this output belongs to the wallet (`None` when inspecting without a wallet)
+    /// Whether this output belongs to the wallet (`None` when inspecting without a wallet). An
+    /// output on an outpoint of the wallet that is already spent, also by the inspected
+    /// transaction, doesn't, as the wallet can't spend it. This uses the data of the last sync of
+    /// the wallet, so an outpoint spent by another transaction after that is still reported as
+    /// the wallet's
     pub is_ours: Option<bool>,
     /// Whether this output belongs to a terminal operation of the consignment, a transition
     /// nothing in the consignment builds on, so to what the consignment proves rather than to its
