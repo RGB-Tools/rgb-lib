@@ -714,7 +714,6 @@ impl<'txn> RgbStock<'txn> {
 
     /// The assignments on the given outpoints of every contract assigning state there, in a
     /// single store query
-    #[cfg(feature = "_online")]
     pub(crate) fn assignments_by_contract(
         &self,
         outpoints: impl IntoIterator<Item = impl Into<OutPoint>>,

@@ -561,6 +561,47 @@ pub(crate) fn inspect_schema_rules(
         .collect()
 }
 
+/// Commit the given PSBT to `bundles`, as the wallet does when it builds an operation: the PSBT
+/// gets the MPC commitment of the bundles in its OP_RETURN output, and the new fascia gets the
+/// witness TX and the MPC proof. The other data of the fascia comes from `fascia`. Return the
+/// changed PSBT and the file of the new fascia, which is deleted when it is dropped.
+#[cfg(feature = "electrum")]
+pub(crate) fn commit_to_bundles(
+    psbt: &Psbt,
+    fascia: &Fascia,
+    entropy: u64,
+    bundles: BTreeMap<ContractId, TransitionBundle>,
+) -> (Psbt, tempfile::NamedTempFile) {
+    let mut source = MultiSource::with_static_entropy(entropy);
+    source.messages = MediumOrdMap::from_checked(
+        bundles
+            .iter()
+            .map(|(contract_id, bundle)| {
+                (
+                    ProtocolId::from(*contract_id),
+                    Message::from(bundle.bundle_id()),
+                )
+            })
+            .collect(),
+    );
+    let merkle_tree = MerkleTree::try_commit(&source).unwrap();
+    let mut psbt = psbt.clone();
+    let opret_output = psbt
+        .unsigned_tx
+        .output
+        .iter_mut()
+        .find(|o| o.script_pubkey.is_op_return())
+        .unwrap();
+    opret_output.script_pubkey = ScriptBuf::new_op_return(merkle_tree.commit_id().to_byte_array());
+    let mut seal_witness = fascia.seal_witness().clone();
+    seal_witness.tx = psbt.unsigned_tx.clone();
+    seal_witness.mpc_merkle_block = MerkleBlock::from(&merkle_tree);
+    let fascia = Fascia::new(seal_witness, Confined::from_checked(bundles));
+    let file = tempfile::NamedTempFile::with_prefix("inspect_fascia::").unwrap();
+    write_fascia(file.path(), &fascia).unwrap();
+    (psbt, file)
+}
+
 /// A recipient of the given `assignment` paying the blind receive described by `receive_data`,
 /// with optional encryption and the default transport endpoints.
 #[cfg(feature = "electrum")]

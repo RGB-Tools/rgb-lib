@@ -3428,7 +3428,7 @@ pub trait WalletOffline: WalletBackup {
                 txn.get_txo(&outpoint).unwrap_or(None).is_some()
             }
         };
-        fascia_inspection(
+        let inspection = fascia_inspection(
             &psbt,
             &fascia,
             entropy,
@@ -3438,21 +3438,19 @@ pub trait WalletOffline: WalletBackup {
                 // state they carry, which the validation scripts of the schema read
                 let mut stock_inputs = HashMap::new();
                 let mut stock_states = HashMap::new();
-                if let Ok(ass_map) =
-                    stock.contract_assignments_for(contract_id, prev_outputs.iter().copied())
-                {
-                    for (explicit_seal, opout_state_map) in ass_map {
-                        let outpoint = explicit_seal.to_outpoint();
-                        for (opout, state) in opout_state_map {
-                            let assignment = Assignment::from_opout_and_state(opout, &state);
-                            stock_inputs.insert(opout, (outpoint, assignment));
-                            let state = match state {
-                                AllocatedState::Void => RevealedState::Void,
-                                AllocatedState::Amount(value) => RevealedState::Fungible(value),
-                                AllocatedState::Data(data) => RevealedState::Structured(data),
-                            };
-                            stock_states.insert(opout, state);
-                        }
+                let ass_map =
+                    stock.contract_assignments_for(contract_id, prev_outputs.iter().copied())?;
+                for (explicit_seal, opout_state_map) in ass_map {
+                    let outpoint = explicit_seal.to_outpoint();
+                    for (opout, state) in opout_state_map {
+                        let assignment = Assignment::from_opout_and_state(opout, &state);
+                        stock_inputs.insert(opout, (outpoint, assignment));
+                        let state = match state {
+                            AllocatedState::Void => RevealedState::Void,
+                            AllocatedState::Amount(value) => RevealedState::Fungible(value),
+                            AllocatedState::Data(data) => RevealedState::Structured(data),
+                        };
+                        stock_states.insert(opout, state);
                     }
                 }
 
@@ -3522,7 +3520,37 @@ pub trait WalletOffline: WalletBackup {
 
                 Ok(operation)
             },
-        )
+        )?;
+
+        // safety check: ensure the fascia moves every contract allocated in stock to the spent
+        // outputs, as the allocations of a contract it has no bundle for would be lost. Done once
+        // the fascia is inspected, so that one the PSBT doesn't commit to is reported as such
+        let missing_in_fascia: Vec<_> = stock
+            .assignments_by_contract(prev_outputs.iter().copied())?
+            .into_iter()
+            .filter(|(contract_id, assignments)| {
+                !assignments.is_empty() && !fascia.bundles().contains_key(contract_id)
+            })
+            .map(|(contract_id, assignments)| {
+                let outpoints: BTreeSet<_> = assignments
+                    .keys()
+                    .map(|explicit_seal| explicit_seal.to_outpoint().to_string())
+                    .collect();
+                format!("{contract_id} on {outpoints:?}")
+            })
+            .collect();
+        if !missing_in_fascia.is_empty() {
+            return Err(Error::RgbInspection {
+                details: format!(
+                    "stock contains allocations of {} contract(s) the fascia has no bundle for, \
+                     which would be lost: {}",
+                    missing_in_fascia.len(),
+                    missing_in_fascia.join(", "),
+                ),
+            });
+        }
+
+        Ok(inspection)
     }
 
     fn get_transfer_end_data(&self, psbt: &Psbt) -> Result<TransferEndData, Error> {
@@ -3898,7 +3926,9 @@ pub trait RgbWalletOpsOffline: WalletOffline + WalletBackup {
     /// This works like [`crate::no_wallet::inspect_fascia`], which doesn't need a wallet, adding
     /// what only the wallet knows: the PSBT inputs are checked to all be the wallet's, the
     /// allocations the transitions spend are resolved from the wallet (an input that isn't
-    /// allocated in it, or that the bundle doesn't spend, is an error) and the outputs report
+    /// allocated in it, or that the bundle doesn't spend, is an error, as is an allocation of a
+    /// contract the fascia has no bundle for on an output the PSBT spends, which would be lost)
+    /// and the outputs report
     /// whether they are the wallet's. The transitions are also checked against the rules of the
     /// schemas of their assets, which the wallet has the genesis of: both their structure, as
     /// there when the schemas are given, and the validation scripts of the schemas, run on the

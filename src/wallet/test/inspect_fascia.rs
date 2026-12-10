@@ -1371,3 +1371,84 @@ fn link_right() {
         .collect();
     assert_eq!(outputs, vec![(Assignment::LinkRight, Some(false))]);
 }
+
+/// An operation spending an output that holds allocations of several contracts has to move them
+/// all, so a fascia with no bundle for one of them, which the PSBT commits to, is refused by the
+/// wallet, which knows the allocations the spent outputs hold, as signing it would lose them.
+/// Without a wallet they aren't known, so the same fascia is inspected.
+#[cfg(feature = "electrum")]
+#[test]
+#[parallel]
+fn fail_omitted_contract() {
+    initialize();
+
+    // wallets
+    let mut party = get_funded_noutxo_party!();
+    let mut rcv_party = get_funded_party!();
+
+    // issue 2 assets on the same UTXO
+    party.create_utxos(true, Some(1), None, FEE_RATE, None);
+    let asset_nia = party.issue_asset_nia(None);
+    let asset_cfa = party.issue_asset_cfa(None, None);
+
+    // send the NIA: the operation also moves the CFA, with an extra transition
+    let receive_data = rcv_party.blind_receive();
+    let recipient_map = blind_recipient_map(
+        &asset_nia.asset_id,
+        &receive_data,
+        Assignment::Fungible(AMOUNT_SMALL),
+    );
+    let res = party.send_begin_result(&recipient_map).unwrap();
+    let details = res.details;
+    party
+        .wallet
+        .inspect_fascia(
+            res.psbt.clone(),
+            details.fascia_path.clone(),
+            Some(details.entropy),
+            MAX_FASCIA_SIZE,
+            MAX_FASCIA_BUNDLES,
+        )
+        .unwrap();
+    let fascia = read_fascia(Path::new(&details.fascia_path)).unwrap();
+    assert_eq!(fascia.bundles().len(), 2);
+    let nia_contract_id = ContractId::from_str(&asset_nia.asset_id).unwrap();
+    let nia_bundle = fascia.bundles().get(&nia_contract_id).unwrap().clone();
+
+    // commit to the NIA bundle only, as the wallet building the operation does
+    let (omitting_psbt, omitting_file) = commit_to_bundles(
+        &Psbt::from_str(&res.psbt).unwrap(),
+        &fascia,
+        details.entropy,
+        BTreeMap::from([(nia_contract_id, nia_bundle)]),
+    );
+    let omitting_path = omitting_file.path().to_string_lossy().to_string();
+    let omitting_psbt = omitting_psbt.to_string();
+
+    // without a wallet the fascia is inspected, as the PSBT commits to it
+    let inspection = inspect_fascia(
+        omitting_psbt.clone(),
+        omitting_path.clone(),
+        Some(details.entropy),
+        MAX_FASCIA_SIZE,
+        MAX_FASCIA_BUNDLES,
+        BitcoinNetwork::Regtest,
+        None,
+    )
+    .unwrap();
+    assert_eq!(inspection.operations.len(), 1);
+    assert_eq!(inspection.operations[0].asset_id, asset_nia.asset_id);
+
+    // the wallet knows the spent output also holds the CFA, so it refuses it
+    let result = party.wallet.inspect_fascia(
+        omitting_psbt,
+        omitting_path,
+        Some(details.entropy),
+        MAX_FASCIA_SIZE,
+        MAX_FASCIA_BUNDLES,
+    );
+    assert_matches!(result, Err(Error::RgbInspection { details: d })
+        if d.contains("1 contract(s) the fascia has no bundle for")
+            && d.contains(&asset_cfa.asset_id)
+            && !d.contains(&asset_nia.asset_id));
+}
