@@ -852,3 +852,177 @@ fn reusable_blind_invoice_utxo_replaced() {
     rcv_party.wait_for_refresh(None);
     party.wait_for_transfer_status_sender(Some(&asset.asset_id), &txid_2, TransferStatus::Failed);
 }
+
+/// The incoming blind transfers of the asset that haven't failed: the ones the recipient has
+/// discovered and not refused.
+fn discovered_blind_transfers(party: &SinglesigParty, asset_id: &str) -> usize {
+    party
+        .list_transfers(Some(asset_id))
+        .into_iter()
+        .filter(|t| t.kind == TransferKind::ReceiveBlind && t.status != TransferStatus::Failed)
+        .count()
+}
+
+/// Donate to the reusable blind invoice, then wait for the donation to settle on the payer side.
+fn donate_blind(
+    party: &mut SinglesigParty,
+    asset_id: &str,
+    receive_data: &ReceiveData,
+    amount: u64,
+) {
+    // the only allocation of the asset, so a donation spends the change of the previous one
+    assert_eq!(single_colored_utxo_allocations(party).len(), 1);
+    party
+        .wallet
+        .send(
+            party.online,
+            reuse_recipient_map(asset_id, receive_data, amount, false),
+            true,
+            FEE_RATE,
+            MIN_CONFIRMATIONS,
+            default_send_expiration(),
+            Some(PROXY_ENDPOINT.clone()),
+        )
+        .unwrap();
+    mine(false);
+    party.wait_for_refresh(Some(asset_id));
+}
+
+/// A payer donates twice to a reusable blind invoice while its recipient is offline, the 2nd
+/// donation spending the change of the 1st, so that its consignment carries the 1st payment, to
+/// the same seal, in its history. The recipient discovers both transfers in the same refresh and
+/// must receive both.
+#[cfg(feature = "electrum")]
+#[test]
+#[parallel]
+fn reusable_blind_invoice_repeat_payer_offline_recipient() {
+    initialize();
+
+    let amount: u64 = 66;
+
+    let mut party = get_funded_party!();
+    let mut rcv_party = get_funded_party!();
+
+    // a single allocation, so the 2nd transfer spends the change of the 1st
+    let asset = party.issue_asset_nia(None);
+
+    let receive_data = reusable_receive(&mut rcv_party, false, Some(2), None).unwrap();
+    // the recipient is offline: the payments are donations, broadcast without its ACK
+    for _ in 0..2 {
+        donate_blind(&mut party, &asset.asset_id, &receive_data, amount);
+    }
+    assert_eq!(
+        party.get_asset_balance(&asset.asset_id).settled,
+        AMOUNT - amount * 2
+    );
+
+    // the recipient comes online and discovers both transfers at once
+    refresh_once(&mut rcv_party);
+    assert_eq!(
+        discovered_blind_transfers(&rcv_party, &asset.asset_id),
+        2,
+        "a donation was refused on discovery"
+    );
+    mine(false);
+    rcv_party.wait_for_refresh(None);
+    assert_eq!(
+        incoming_transfers(&rcv_party, Some(&asset.asset_id), TransferStatus::Settled).len(),
+        2
+    );
+    let balance = rcv_party.get_asset_balance(&asset.asset_id);
+    assert_eq!(balance.settled, amount * 2);
+    assert_eq!(balance.spendable, amount * 2);
+}
+
+/// A payer donates twice to a reusable blind invoice while its recipient is offline, then once
+/// more once it's online. Each donation spends the change of the previous one, so the 3rd carries
+/// both earlier payments, to the same seal, in its history: it must be received whatever happened
+/// to them, as an earlier payment that isn't received can't make every following one refused.
+#[cfg(feature = "electrum")]
+#[test]
+#[parallel]
+fn reusable_blind_invoice_repeat_payer_after_offline_recipient() {
+    initialize();
+
+    let amount: u64 = 66;
+
+    let mut party = get_funded_party!();
+    let mut rcv_party = get_funded_party!();
+
+    // a single allocation, so each transfer spends the change of the previous one
+    let asset = party.issue_asset_nia(None);
+
+    let receive_data = reusable_receive(&mut rcv_party, false, Some(3), None).unwrap();
+    // the recipient is offline: the payments are donations, broadcast without its ACK
+    for _ in 0..2 {
+        donate_blind(&mut party, &asset.asset_id, &receive_data, amount);
+    }
+
+    // the recipient comes online and stays online
+    refresh_once(&mut rcv_party);
+    mine(false);
+    rcv_party.wait_for_refresh(None);
+    let discovered = discovered_blind_transfers(&rcv_party, &asset.asset_id);
+
+    // a 3rd donation, discovered while the recipient is online
+    donate_blind(&mut party, &asset.asset_id, &receive_data, amount);
+    refresh_once(&mut rcv_party);
+    assert_eq!(
+        discovered_blind_transfers(&rcv_party, &asset.asset_id),
+        discovered + 1,
+        "the donation made while the recipient was online was refused"
+    );
+    mine(false);
+    rcv_party.wait_for_refresh(None);
+    let balance = rcv_party.get_asset_balance(&asset.asset_id);
+    assert_eq!(balance.settled, amount * 3);
+    assert_eq!(balance.spendable, amount * 3);
+}
+
+/// A payer donates to a reusable blind invoice while its recipient is offline, then pays a 2nd
+/// party from the change, who donates to the same invoice. The 2nd party's assets descend from the
+/// 1st donation, so its consignment carries the 1st payment, to the same seal, in its history. The
+/// recipient discovers both transfers in the same refresh and must receive both.
+#[cfg(feature = "electrum")]
+#[test]
+#[parallel]
+fn reusable_blind_invoice_payer_funded_by_earlier_donor_offline_recipient() {
+    initialize();
+
+    let amount: u64 = 66;
+
+    let mut party = get_funded_party!();
+    let mut party_2 = get_funded_party!();
+    let mut rcv_party = get_funded_party!();
+
+    // a single allocation, so the payment to the 2nd party spends the change of the donation
+    let asset = party.issue_asset_nia(None);
+
+    let receive_data = reusable_receive(&mut rcv_party, false, Some(2), None).unwrap();
+    // the recipient is offline: the payments to it are donations, broadcast without its ACK
+    donate_blind(&mut party, &asset.asset_id, &receive_data, amount);
+
+    // the 1st payer pays the 2nd one from the change of its donation
+    send_and_settle(
+        &mut party,
+        &mut party_2,
+        &asset.asset_id,
+        Assignment::Fungible(amount * 2),
+    );
+
+    // the 2nd payer donates with what it received
+    donate_blind(&mut party_2, &asset.asset_id, &receive_data, amount);
+
+    // the recipient comes online and discovers both transfers at once
+    refresh_once(&mut rcv_party);
+    assert_eq!(
+        discovered_blind_transfers(&rcv_party, &asset.asset_id),
+        2,
+        "a donation was refused on discovery"
+    );
+    mine(false);
+    rcv_party.wait_for_refresh(None);
+    let balance = rcv_party.get_asset_balance(&asset.asset_id);
+    assert_eq!(balance.settled, amount * 2);
+    assert_eq!(balance.spendable, amount * 2);
+}
