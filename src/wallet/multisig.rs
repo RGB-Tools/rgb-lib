@@ -1216,7 +1216,18 @@ impl MultisigWallet {
         self.get_hub_ops_dir().join(file_id)
     }
 
+    /// The path of the file with the given metadata, downloading it from the hub if not cached.
+    ///
+    /// The hub names a file by the hex-encoded SHA-256 digest of its content: any other file ID is
+    /// refused before being used as a file name, as it could point outside the directory of the
+    /// files (e.g. `../`), and a downloaded file is checked to match its ID (see
+    /// [`MultisigHubClient::get_file`]).
     fn get_or_download_file(&self, file_metadata: &FileMetadata) -> Result<PathBuf, Error> {
+        if !is_hex_sha256(&file_metadata.file_id) {
+            return Err(Error::MultisigUnexpectedData {
+                details: format!("invalid file ID {:?}", file_metadata.file_id),
+            });
+        }
         let filepath = self.get_cached_file_path(&file_metadata.file_id);
         if filepath.exists() {
             return Ok(filepath);

@@ -1,5 +1,9 @@
 use super::*;
 
+/// The max size of a file downloaded from the hub, in bytes. The hub accepts uploads of at most
+/// 100 MiB, so a file it sends can't be larger than this.
+pub(crate) const MAX_HUB_FILE_SIZE: u64 = 100 * 1024 * 1024;
+
 pub(crate) struct MultisigHubClient {
     client: RestClient,
     base_url: String,
@@ -245,7 +249,20 @@ impl MultisigHubClient {
             .map_err(Self::req_err)
     }
 
+    /// Download the file with the given ID to `out_path`. The hub names a file by the
+    /// hex-encoded SHA-256 digest of its content, so a download not matching it is refused,
+    /// leaving nothing at `out_path`. A download larger than [`MAX_HUB_FILE_SIZE`] is also
+    /// refused, and the download stops as soon as it goes over this size.
     pub(crate) fn get_file(&self, file_id: &str, out_path: impl AsRef<Path>) -> Result<(), Error> {
+        self.get_file_with_max(file_id, out_path, MAX_HUB_FILE_SIZE)
+    }
+
+    fn get_file_with_max(
+        &self,
+        file_id: &str,
+        out_path: impl AsRef<Path>,
+        max_size: u64,
+    ) -> Result<(), Error> {
         let mut response = self
             .client
             .post(format!("{}/getfile", self.base_url))
@@ -262,9 +279,21 @@ impl MultisigHubClient {
         atomic_write_with(out_path.as_ref(), |tmp| {
             let file = fs::File::create(tmp)?;
             let mut out = io::BufWriter::new(file);
-            io::copy(&mut response, &mut out)
+            // read at most one byte more than the max size, to know if the file is too large
+            let written = io::copy(&mut (&mut response).take(max_size + 1), &mut out)
                 .map_err(|e| Self::req_err(format!("failed to write file: {e}")))?;
+            if written > max_size {
+                return Err(Error::MultisigUnexpectedData {
+                    details: format!("file {file_id} is larger than {max_size} bytes"),
+                });
+            }
             out.flush()?;
+            drop(out);
+            if hash_file(tmp)? != file_id {
+                return Err(Error::MultisigUnexpectedData {
+                    details: format!("content of file {file_id} doesn't match its ID"),
+                });
+            }
             Ok(())
         })
     }
@@ -546,6 +575,104 @@ mod tests {
         assert_eq!(FileType::Media.field_name(), "file_media");
         assert_eq!(FileType::OperationData.field_name(), "file_operation_data");
         assert_eq!(FileType::Fascia.field_name(), "file_fascia");
+    }
+
+    #[test]
+    fn file_id_validation() {
+        // the hub names a file by the hex-encoded SHA-256 digest of its content
+        assert!(is_hex_sha256(&hash_bytes_hex(b"content")));
+        // anything else is refused, as it could point outside the directory of the files
+        for invalid in [
+            "",
+            "../x",
+            "/etc/passwd",
+            "a/b",
+            &"0".repeat(63),
+            &"0".repeat(65),
+            &"A".repeat(64),
+            &format!("{}/..", "0".repeat(61)),
+            &format!("/{}", "0".repeat(63)),
+        ] {
+            assert!(!is_hex_sha256(invalid), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn get_file_content_check() {
+        let content = b"content";
+        let dir = tempfile::tempdir().unwrap();
+        let mut server = mockito::Server::new();
+        let mock = server
+            .mock("POST", "/getfile")
+            .with_status(200)
+            .with_body(content)
+            .expect(2)
+            .create();
+        let client = MultisigHubClient::new(&server.url(), "test-token").unwrap();
+
+        // a file matching its ID is written
+        let file_id = hash_bytes_hex(content);
+        let out_path = dir.path().join(&file_id);
+        client.get_file(&file_id, &out_path).unwrap();
+        assert_eq!(fs::read(&out_path).unwrap(), content);
+
+        // a file not matching its ID is refused, leaving nothing behind
+        let other_id = hash_bytes_hex(b"other content");
+        let other_path = dir.path().join(&other_id);
+        let result = client.get_file(&other_id, &other_path);
+        assert_matches!(result, Err(Error::MultisigUnexpectedData { details: d })
+            if d.contains("doesn't match its ID"));
+        assert!(!other_path.exists());
+        let entries: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        assert_eq!(entries, vec![out_path]);
+        mock.assert();
+    }
+
+    #[test]
+    fn get_file_size_cap() {
+        let max_size = 10;
+        let dir = tempfile::tempdir().unwrap();
+        let mut server = mockito::Server::new();
+
+        // a file of exactly the max size is written
+        let content = vec![b'a'; max_size as usize];
+        let mock = server
+            .mock("POST", "/getfile")
+            .with_status(200)
+            .with_body(&content)
+            .create();
+        let client = MultisigHubClient::new(&server.url(), "test-token").unwrap();
+        let file_id = hash_bytes_hex(&content);
+        let out_path = dir.path().join(&file_id);
+        client
+            .get_file_with_max(&file_id, &out_path, max_size)
+            .unwrap();
+        assert_eq!(fs::read(&out_path).unwrap(), content);
+        mock.assert();
+        mock.remove();
+
+        // a file larger than the max size is refused, leaving nothing behind
+        let content = vec![b'a'; max_size as usize + 1];
+        let mock = server
+            .mock("POST", "/getfile")
+            .with_status(200)
+            .with_body(&content)
+            .create();
+        let file_id = hash_bytes_hex(&content);
+        let big_path = dir.path().join(&file_id);
+        let result = client.get_file_with_max(&file_id, &big_path, max_size);
+        assert_matches!(result, Err(Error::MultisigUnexpectedData { details: d })
+            if d.contains(&format!("larger than {max_size} bytes")));
+        assert!(!big_path.exists());
+        let entries: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        assert_eq!(entries, vec![out_path]);
+        mock.assert();
     }
 
     #[test]

@@ -172,10 +172,7 @@ pub(crate) fn transfer_id(invoice_id: &str, sender_pk_hex: &str) -> String {
 /// [`transfer_id`]: a hex-encoded SHA-256 digest.
 #[cfg(feature = "_online")]
 pub(crate) fn is_transfer_id(transfer_id: &str) -> bool {
-    transfer_id.len() == 64
-        && transfer_id
-            .bytes()
-            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    is_hex_sha256(transfer_id)
 }
 
 /// Number of leading zero bits of a digest, starting from the most significant bit of its first

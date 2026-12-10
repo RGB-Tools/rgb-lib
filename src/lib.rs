@@ -613,7 +613,7 @@ use crate::{
     },
     no_wallet::script_buf_from_recipient_id,
     wallet::utils::{
-        check_proxy, detect_indexer, get_indexer_and_resolver, proxy_max_media,
+        check_proxy, detect_indexer, get_indexer_and_resolver, is_hex_sha256, proxy_max_media,
         proxy_retention_grace,
     },
     wallet::{AssignmentsCollection, multisig::RespondToOperation},

@@ -532,6 +532,12 @@ pub(crate) fn hash_bytes_hex(data: &[u8]) -> String {
     hex::encode(hash_bytes(data))
 }
 
+/// Whether the given string is a hex-encoded (lowercase) SHA-256 digest, so also a safe file name.
+#[cfg(feature = "_online")]
+pub(crate) fn is_hex_sha256(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 /// Remove the RGB data (operations, consumers and commitment data) from the given PSBT, once they
 /// are committed: the commitment is in its TX and the operations are in the fascia, so they aren't
 /// needed to sign it and broadcast its TX, and, spending UTXOs with many allocations, they could
