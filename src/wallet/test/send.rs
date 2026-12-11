@@ -12865,6 +12865,107 @@ fn hostile_sender_proxy_expiration() {
     assert_eq!(batch_transfer.broadcast_deadline, None);
 }
 
+/// A sender proxy releasing a TX other than the one the recipient accepted doesn't get it saved or
+/// broadcast: the recipient, having ACKed, keeps waiting for the expected TX and settles the
+/// transfer once the sender broadcasts it.
+#[cfg(feature = "electrum")]
+#[test]
+#[parallel]
+fn hostile_sender_proxy_released_tx() {
+    initialize();
+
+    let amount: u64 = 66;
+
+    let mut party = get_funded_party!();
+    let mut rcv_party = get_funded_party!();
+
+    let asset = party.issue_asset_nia(None);
+
+    let receive_data = rcv_party.blind_receive();
+
+    // the sender proxy releases a valid TX, correctly encrypted for the recipient and matching the
+    // hash it comes with, but not the one the consignment is anchored to
+    let other_tx = bitcoin::blockdata::constants::genesis_block(bitcoin::Network::Regtest)
+        .txdata
+        .remove(0);
+    let (_server, _mock, sender_endpoint) = released_tx_proxy(
+        bitcoin::consensus::serialize(&other_tx),
+        &receive_data.public_key,
+    );
+
+    let recipient_map = HashMap::from([(
+        asset.asset_id.clone(),
+        vec![Recipient {
+            assignment: Assignment::Fungible(amount),
+            recipient_id: receive_data.recipient_id.clone(),
+            public_key: Some(receive_data.public_key.clone()),
+            expiration_timestamp: Some(receive_data.expiration_timestamp),
+            encryption: Encryption::Optional,
+            witness_data: None,
+            transport_endpoints: TRANSPORT_ENDPOINTS.clone(),
+        }],
+    )]);
+    let txid = party
+        .wallet
+        .send(
+            party.online,
+            recipient_map,
+            false,
+            FEE_RATE,
+            MIN_CONFIRMATIONS,
+            default_send_expiration(),
+            Some(sender_endpoint),
+        )
+        .unwrap()
+        .txid;
+    assert!(!txid.is_empty());
+
+    // the recipient ACKs and ignores the released TX: nothing is saved or broadcast and the
+    // receive waits for the broadcast of the expected TX
+    MOCK_BROADCAST_FAILURES.replace(1);
+    let refresh_res = rcv_party.refresh_result(None, &[]).unwrap();
+    assert_eq!(MOCK_BROADCAST_FAILURES.take(), 1);
+    let refreshed = &refresh_res[&receive_data.batch_transfer_idx];
+    assert!(refreshed.failure.is_none(), "{:?}", refreshed.failure);
+    assert_eq!(
+        refreshed.updated_status,
+        Some(TransferStatus::WaitingBroadcast)
+    );
+    let batch_transfer = rcv_party.db_batch_transfer(receive_data.batch_transfer_idx);
+    assert_eq!(batch_transfer.txid, Some(txid.clone()));
+    let consignment_path = rcv_party.wallet.get_receive_consignment_path(
+        &rcv_party.get_test_transfer_recipient(&receive_data.recipient_id),
+    );
+    assert!(consignment_path.exists());
+    let signed_tx_path = consignment_path.with_file_name("rcv_signed.tx");
+    assert!(!signed_tx_path.exists());
+
+    // the TX released again on later refreshes is ignored as well
+    let refresh_res = rcv_party.refresh_result(None, &[]).unwrap();
+    let refreshed = &refresh_res[&receive_data.batch_transfer_idx];
+    assert!(refreshed.failure.is_none(), "{:?}", refreshed.failure);
+    assert!(refreshed.updated_status.is_none());
+    assert!(!signed_tx_path.exists());
+
+    // the sender broadcasts the expected TX and the transfer settles
+    party.wait_for_refresh(Some(&asset.asset_id));
+    rcv_party.wait_for_refresh(None);
+    assert!(rcv_party.check_test_transfer_status_recipient(
+        &receive_data.recipient_id,
+        TransferStatus::WaitingConfirmations
+    ));
+    mine(false);
+    rcv_party.wait_for_refresh(None);
+    party.wait_for_refresh(Some(&asset.asset_id));
+    assert!(
+        rcv_party.check_test_transfer_status_recipient(
+            &receive_data.recipient_id,
+            TransferStatus::Settled
+        )
+    );
+    assert!(party.check_test_transfer_status_sender(&txid, TransferStatus::Settled));
+}
+
 /// A recipient that ACKed a transfer whose sender proxy returned a hostile operation expiration
 /// saves no broadcast deadline for it (see `hostile_sender_proxy_expiration`), so it keeps polling
 /// the sender proxy and fails the transfer once the proxy reports the operation expired, as the

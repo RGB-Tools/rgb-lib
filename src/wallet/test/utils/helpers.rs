@@ -1241,6 +1241,48 @@ pub(crate) fn expires_at_proxy(expires_at: String) -> (mockito::ServerGuard, moc
     (server, mock)
 }
 
+// proxy that forwards every call to the real one, except ack.post responses releasing the signed
+// TX, where it's replaced with the given one, encrypted for the given recipient
+#[cfg(feature = "electrum")]
+pub(crate) fn released_tx_proxy(
+    tx_bytes: Vec<u8>,
+    recipient_pubkey_hex: &str,
+) -> (mockito::ServerGuard, mockito::Mock, String) {
+    let sender_sk = ed25519_from_seed(&[1u8; 32]);
+    let recipient_pk =
+        verifying_key_from_bytes(&hex::decode(recipient_pubkey_hex).unwrap()).unwrap();
+    let sym_key = derive_shared(&sender_sk, &recipient_pk).unwrap().sym_key;
+    let tx_hash = sha256_digest(&tx_bytes);
+    let signed_tx =
+        general_purpose::STANDARD.encode(encrypt_blob(&tx_bytes, &sym_key, &tx_hash).unwrap());
+    let signed_tx_hash = hex::encode(tx_hash);
+    let sender_pk = hex::encode(sender_sk.verifying_key().as_bytes());
+    let mut server = mockito::Server::new();
+    let mock = server
+        .mock("POST", "/json-rpc")
+        .with_body_from_request(move |req| {
+            let body = req.body().unwrap().clone();
+            let is_ack_post = String::from_utf8_lossy(&body).contains("\"ack.post\"");
+            let res = forward_to_proxy(req, body);
+            if !is_ack_post {
+                return res;
+            }
+            let mut res: serde_json::Value = serde_json::from_slice(&res).unwrap();
+            if let Some(result) = res.get_mut("result").and_then(|r| r.as_object_mut())
+                && result.get("signed_tx").is_some_and(|tx| !tx.is_null())
+            {
+                result.insert(s!("signed_tx"), signed_tx.clone().into());
+                result.insert(s!("signed_tx_hash"), signed_tx_hash.clone().into());
+                result.insert(s!("sender_pk"), sender_pk.clone().into());
+            }
+            serde_json::to_vec(&res).unwrap()
+        })
+        .expect_at_least(1)
+        .create();
+    let endpoint = format!("rpc://{}/json-rpc", server.host_with_port());
+    (server, mock, endpoint)
+}
+
 // proxy that forwards every call to the real one, except calls to `fail_method` that are answered
 // with an error with the given code, after the real proxy has handled them if `forward_failed`
 // (e.g. a consignment stored, then reported as not) or without forwarding them otherwise; it also
