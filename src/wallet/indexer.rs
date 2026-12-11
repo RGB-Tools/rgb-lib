@@ -468,11 +468,9 @@ impl Indexer {
                     }
                 }?;
                 if let Some(confirmations) = tx_details.get("confirmations") {
-                    Some(
-                        confirmations
-                            .as_u64()
-                            .expect("confirmations to be a valid u64 number"),
-                    )
+                    Some(confirmations.as_u64().ok_or_else(|| Error::Indexer {
+                        details: s!("electrs returned invalid confirmations"),
+                    })?)
                 } else {
                     Some(0)
                 }
@@ -1134,6 +1132,22 @@ mod tests {
         let res = indexer.get_tx_confirmations(TEST_TXID).unwrap();
         assert_eq!(res, Some(0));
         handle.join().expect("mock electrum thread");
+    }
+
+    #[cfg(feature = "electrum")]
+    #[test]
+    fn test_electrum_get_tx_confirmations_invalid() {
+        for value in [r#""42""#, "null", "-1", "1.5", "true", "[]", "{}"] {
+            let (url, handle) = start_electrum_mock(move |method, req| {
+                assert_eq!(method, "blockchain.transaction.get");
+                electrum_tx_get_result(req, &format!(r#"{{"confirmations":{value}}}"#))
+            });
+            let indexer = electrum_indexer(&url);
+
+            let res = indexer.get_tx_confirmations(TEST_TXID).unwrap_err();
+            assert_matches!(res, Error::Indexer { details } if details == "electrs returned invalid confirmations");
+            handle.join().expect("mock electrum thread");
+        }
     }
 
     #[cfg(feature = "electrum")]
