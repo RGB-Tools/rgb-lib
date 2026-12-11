@@ -8,6 +8,141 @@ use utils::*;
 #[test]
 #[parallel]
 #[serial(hub)]
+fn threshold_one() {
+    initialize();
+    for (threshold_colored, threshold_vanilla) in [(1, 1), (1, 2), (2, 1)] {
+        run_threshold_one(threshold_colored, threshold_vanilla);
+    }
+}
+
+#[cfg(feature = "electrum")]
+fn run_threshold_one(threshold_colored: u8, threshold_vanilla: u8) {
+    println!("threshold_colored={threshold_colored}, threshold_vanilla={threshold_vanilla}");
+    op_counter_reset();
+
+    let bitcoin_network = BitcoinNetwork::Regtest;
+    let random_str: String = rand::rng()
+        .sample_iter(&Alphanumeric)
+        .take(6)
+        .map(char::from)
+        .collect();
+    let wlt_1_keys = generate_keys(bitcoin_network, WitnessVersion::Taproot);
+    let wlt_2_keys = generate_keys(bitcoin_network, WitnessVersion::Taproot);
+    let cosigners = vec![
+        Cosigner::from_keys(&wlt_1_keys, None),
+        Cosigner::from_keys(&wlt_2_keys, None),
+    ];
+    let cosigner_xpubs: Vec<String> = cosigners
+        .iter()
+        .map(|c| c.account_xpub_colored.clone())
+        .collect();
+    let root_keypair = KeyPair::new();
+    let cosigner_tokens: Vec<String> = cosigner_xpubs
+        .iter()
+        .map(|xpub| create_token(&root_keypair, Role::Cosigner(xpub.clone()), None))
+        .collect();
+    write_hub_config(
+        &cosigner_xpubs,
+        threshold_colored,
+        threshold_vanilla,
+        root_keypair.public().to_bytes_hex(),
+        None,
+    );
+    restart_multisig_hub();
+
+    let multisig_wlt_keys = MultisigKeys::new(cosigners, threshold_colored, threshold_vanilla);
+    let mut wlt_1_multisig = get_test_ms_wallet(&multisig_wlt_keys, format!("{random_str}_1"));
+    let wlt_1_multisig_online = ms_go_online(&mut wlt_1_multisig, &cosigner_tokens[0]);
+    let mut wlt_2_multisig = get_test_ms_wallet(&multisig_wlt_keys, format!("{random_str}_2"));
+    let wlt_2_multisig_online = ms_go_online(&mut wlt_2_multisig, &cosigner_tokens[1]);
+    let wlt_1_singlesig = get_test_wallet_with_keys(&wlt_1_keys);
+    let wlt_2_singlesig = get_test_wallet_with_keys(&wlt_2_keys);
+    let mut wlt_1 = ms_party!(
+        &wlt_1_singlesig,
+        &mut wlt_1_multisig,
+        wlt_1_multisig_online,
+        &cosigner_xpubs[0]
+    );
+    let mut wlt_2 = ms_party!(
+        &wlt_2_singlesig,
+        &mut wlt_2_multisig,
+        wlt_2_multisig_online,
+        &cosigner_xpubs[1]
+    );
+
+    send_sats_to_address(wlt_1.get_address(), Some(30_000));
+    mine(false);
+
+    // UTXO creation requires the vanilla threshold, independently of the colored one.
+    // At threshold 1, the other cosigner only syncs the completed operation.
+    let op_init = wlt_1.create_utxos_init(false, None, None, FEE_RATE);
+    let op = wlt_1.get_op(op_init.operation_idx);
+    assert_eq!(op.threshold, Some(threshold_vanilla));
+    let (mut ackers, mut others) = if threshold_vanilla == 1 {
+        (vec![&mut wlt_1], vec![&mut wlt_2])
+    } else {
+        (vec![&mut wlt_1, &mut wlt_2], vec![])
+    };
+    operation_complete::<CreateUtxosHandler>(
+        op_init.operation_idx,
+        &mut ackers,
+        &mut [],
+        &mut others,
+        true,
+    );
+    check_last_transaction(
+        &mut [&mut wlt_1, &mut wlt_2],
+        &op_init.psbt,
+        &TransactionType::CreateUtxos,
+    );
+    mine(false);
+
+    // Burning requires the colored threshold, independently of the vanilla one.
+    // At threshold 1, the other cosigner only syncs the completed operation.
+    let IssuedAsset::Ifa(asset) = issue_asset(
+        &mut wlt_1,
+        &mut [&mut wlt_2],
+        AssetSchema::Ifa,
+        Some(&[AMOUNT_SMALL]),
+        Some(&[AMOUNT_INFLATION]),
+    ) else {
+        unreachable!()
+    };
+    let op_init = wlt_2.burn_init(&asset.asset_id, 1, None);
+    let op = wlt_2.get_op(op_init.operation_idx);
+    assert_eq!(op.threshold, Some(threshold_colored));
+    let (mut ackers, mut others) = if threshold_colored == 1 {
+        (vec![&mut wlt_2], vec![&mut wlt_1])
+    } else {
+        (vec![&mut wlt_2, &mut wlt_1], vec![])
+    };
+    operation_complete::<BurnHandler>(
+        op_init.operation_idx,
+        &mut ackers,
+        &mut [],
+        &mut others,
+        true,
+    );
+    settle_transfer(
+        &mut [&mut wlt_1, &mut wlt_2],
+        &mut [] as &mut [&mut MultisigParty],
+        Some(&asset.asset_id),
+        None,
+        Some(&op_init.psbt),
+        false,
+    );
+    let remaining = AMOUNT_SMALL - 1;
+    check_asset_balance(
+        &[&wlt_1, &wlt_2],
+        &asset.asset_id,
+        (remaining, remaining, remaining),
+    );
+}
+
+#[cfg(feature = "electrum")]
+#[test]
+#[parallel]
+#[serial(hub)]
 fn success() {
     initialize();
     op_counter_reset();
