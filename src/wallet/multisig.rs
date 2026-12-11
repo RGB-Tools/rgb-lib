@@ -2094,7 +2094,6 @@ impl MultisigWallet {
 
     fn combine_psbts_from_files(files: &[FileResponse]) -> Result<Psbt, Error> {
         let mut combined_psbt: Option<Psbt> = None;
-        let mut combined = false;
         for file in files {
             if matches!(file.r#type, FileType::ResponsePsbt) {
                 let psbt = Self::read_psbt_from_file(&file.filepath)?;
@@ -2102,18 +2101,14 @@ impl MultisigWallet {
                     combined_psbt
                         .combine(psbt.clone())
                         .map_err(|_| Error::CannotCombinePsbts)?;
-                    combined = true;
                 } else {
                     combined_psbt = Some(psbt);
                 }
             }
         }
-        if !combined {
-            return Err(Error::MultisigUnexpectedData {
-                details: s!("insufficient PSBTs supplied"),
-            });
-        }
-        Ok(combined_psbt.expect("should exist"))
+        combined_psbt.ok_or(Error::MultisigUnexpectedData {
+            details: s!("insufficient PSBTs supplied"),
+        })
     }
 
     fn handle_operation<H: OperationHandler>(
@@ -2597,6 +2592,44 @@ impl MultisigWallet {
 #[cfg(test)]
 mod test {
     use super::*;
+
+    #[cfg(feature = "_online")]
+    #[test]
+    fn combine_psbts_from_files() {
+        let psbt = Psbt::from_unsigned_tx(bitcoin::Transaction {
+            version: bitcoin::transaction::Version::TWO,
+            lock_time: bitcoin::absolute::LockTime::ZERO,
+            input: vec![],
+            output: vec![],
+        })
+        .unwrap();
+        let file = tempfile::NamedTempFile::new().unwrap();
+        fs::write(file.path(), psbt.serialize()).unwrap();
+        let mut files = vec![FileResponse {
+            r#type: FileType::OperationPsbt,
+            filepath: file.path().to_path_buf(),
+        }];
+
+        // an unsigned operation PSBT does not count as a response
+        let result = MultisigWallet::combine_psbts_from_files(&files);
+        assert_matches!(result, Err(Error::MultisigUnexpectedData { .. }));
+
+        // a threshold of one supplies just one response PSBT
+        files.push(FileResponse {
+            r#type: FileType::ResponsePsbt,
+            filepath: file.path().to_path_buf(),
+        });
+        assert_eq!(
+            MultisigWallet::combine_psbts_from_files(&files).unwrap(),
+            psbt
+        );
+
+        files.push(files[1].clone());
+        assert_eq!(
+            MultisigWallet::combine_psbts_from_files(&files).unwrap(),
+            psbt
+        );
+    }
 
     #[cfg(feature = "_online")]
     #[test]
