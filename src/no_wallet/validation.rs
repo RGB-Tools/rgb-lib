@@ -1124,7 +1124,12 @@ impl ResolveWitness for ChainResolver<'_> {
         self.inner.resolve_witness(witness_id)
     }
     fn get_block_header(&self, height: NonZeroU32) -> Result<BlockHeader, WitnessResolverError> {
-        self.inner.get_block_header(height)
+        // the proof's height comes from the consignment and may be beyond the chain tip: if its
+        // header can't be fetched, let validation and stock import look up the witness instead
+        // (a failure of that lookup still propagates as a resolver error)
+        self.inner
+            .get_block_header(height)
+            .or(Err(WitnessResolverError::NotSupported))
     }
     fn check_chain_net(&self, chain_net: ChainNet) -> Result<(), WitnessResolverError> {
         self.inner.check_chain_net(chain_net)

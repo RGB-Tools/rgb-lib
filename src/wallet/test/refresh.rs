@@ -1062,6 +1062,99 @@ fn filter_with_waiting_safe_height() {
 #[cfg(feature = "electrum")]
 #[test]
 #[parallel]
+fn invalid_spv_proof_height() {
+    initialize();
+
+    let mut party = get_funded_party!();
+    let mut rcv_party = get_funded_party!();
+    let asset = party.issue_asset_nia(None);
+    let receive_data = rcv_party.blind_receive();
+    let txid_1 = send_to_blind_and_settle(
+        &mut party,
+        &mut rcv_party,
+        &asset.asset_id,
+        &receive_data,
+        Assignment::Fungible(AMOUNT_SMALL),
+    );
+
+    // download the return transfer but fail its ACK, leaving the consignment to be retried
+    let fail_ack = Arc::new(AtomicBool::new(true));
+    let (server, _mock, _) = failing_ack_proxy(Arc::clone(&fail_ack));
+    let endpoint = format!("rpc://{}/json-rpc", server.host_with_port());
+    let receive_data = party.blind_receive_with_endpoints(None, vec![endpoint.clone()]);
+    let mut recipient_map = blind_recipient_map(
+        &asset.asset_id,
+        &receive_data,
+        Assignment::Fungible(AMOUNT_SMALL / 2),
+    );
+    recipient_map.get_mut(&asset.asset_id).unwrap()[0].transport_endpoints = vec![endpoint.clone()];
+    let txid_2 = rcv_party
+        .wallet
+        .send(
+            rcv_party.online,
+            recipient_map,
+            false,
+            FEE_RATE,
+            MIN_CONFIRMATIONS,
+            default_send_expiration(),
+            Some(endpoint),
+        )
+        .unwrap()
+        .txid;
+    let refresh = party.refresh_result(None, &[]).unwrap();
+    assert_matches!(
+        refresh[&receive_data.batch_transfer_idx].failure,
+        Some(Error::Proxy { .. })
+    );
+
+    // a height beyond the tip must fall back to looking up the mined witness transaction
+    let transfer = party.get_test_transfer_recipient(&receive_data.recipient_id);
+    let consignment_path = party.wallet.get_receive_consignment_path(&transfer);
+    let mut consignment = RgbTransfer::load_file(&consignment_path).unwrap();
+    let witness_id = RgbTxid::from_str(&txid_1).unwrap();
+    assert!(consignment.modify_bundle(witness_id, |witness_bundle| {
+        witness_bundle.spv_proof.as_mut().unwrap().block_height = NonZeroU32::MAX;
+    }));
+    consignment.save_file(&consignment_path).unwrap();
+    fail_ack.store(false, Ordering::Relaxed);
+
+    // a failure of the fallback lookup still leaves the transfer pending for another refresh
+    MOCK_SPV_ONLY.replace(true);
+    let refresh = party.refresh_result(None, &[]).unwrap();
+    MOCK_SPV_ONLY.replace(false);
+    let refreshed = &refresh[&receive_data.batch_transfer_idx];
+    assert!(refreshed.updated_status.is_none());
+    assert_matches!(
+        &refreshed.failure,
+        Some(Error::Network { details }) if details.contains("witness TX lookup refused (mock)")
+    );
+
+    let refresh = party.refresh_result(None, &[]).unwrap();
+    let refreshed = &refresh[&receive_data.batch_transfer_idx];
+    assert!(refreshed.failure.is_none(), "{refreshed:?}");
+    assert_eq!(
+        refreshed.updated_status,
+        Some(TransferStatus::WaitingConfirmations)
+    );
+
+    // consuming the transfer and refreshing the stored proof must also use the fallback
+    rcv_party.wait_for_refresh(Some(&asset.asset_id));
+    mine(false);
+    party.wait_for_transfer_status_recipient(
+        None,
+        &receive_data.recipient_id,
+        TransferStatus::Settled,
+    );
+    rcv_party.wait_for_transfer_status_sender(
+        Some(&asset.asset_id),
+        &txid_2,
+        TransferStatus::Settled,
+    );
+}
+
+#[cfg(feature = "electrum")]
+#[test]
+#[parallel]
 fn ack_failure_no_duplicate_colorings() {
     initialize();
 
