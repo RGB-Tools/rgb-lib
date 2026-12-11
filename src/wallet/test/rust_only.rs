@@ -438,6 +438,115 @@ fn color_psbt_uda() {
 #[cfg(feature = "electrum")]
 #[test]
 #[parallel]
+fn color_psbt_vouts() {
+    initialize();
+
+    let mut party_send = get_funded_noutxo_party!();
+    let mut recv_party = get_empty_party!();
+    party_send.create_utxos(false, Some(1), None, FEE_RATE, None);
+    party_send.send_btc(&recv_party.get_address(), 99_998_200);
+    let asset = party_send.issue_asset_nia(Some(&[AMOUNT]));
+    let contract_id = ContractId::from_str(&asset.asset_id).unwrap();
+
+    let address = BdkAddress::from_str(&recv_party.get_address()).unwrap();
+    let mut tx_builder = party_send.wallet.bdk_wallet_mut().build_tx();
+    tx_builder
+        .add_recipient(
+            address.assume_checked().script_pubkey(),
+            BdkAmount::from_sat(500),
+        )
+        .fee_rate(FeeRate::from_sat_per_vb_u32(FEE_RATE as u32));
+    let mut transaction = tx_builder.finish().unwrap().unsigned_tx;
+    // Split the recipient output to cover both ends of the original vout range.
+    let mut output = transaction.output[0].clone();
+    output.value = BdkAmount::from_sat(output.value.to_sat() / 2);
+    transaction.output[0].value -= output.value;
+    transaction.output.push(output);
+    assert_eq!(transaction.output.len(), 2);
+
+    for taproot in [false, true] {
+        // An existing OP_RETURN at any position must leave the vouts unchanged.
+        for opreturn_index in [None, Some(0), Some(1), Some(2)] {
+            let mut transaction = transaction.clone();
+            if !taproot {
+                for output in &mut transaction.output {
+                    output.script_pubkey = ScriptBuf::new_p2wsh(&ScriptBuf::new().wscript_hash());
+                }
+            }
+            if let Some(index) = opreturn_index {
+                transaction.output.insert(
+                    index,
+                    TxOut {
+                        value: BdkAmount::ZERO,
+                        script_pubkey: ScriptBuf::new_op_return([]),
+                    },
+                );
+            }
+            let output_count = transaction.output.len() as u32;
+            for vout in 0..=output_count + 1 {
+                if transaction
+                    .output
+                    .get(vout as usize)
+                    .is_some_and(|o| o.script_pubkey.is_op_return())
+                {
+                    continue;
+                }
+                let mut psbt = Psbt::from_unsigned_tx(transaction.clone()).unwrap();
+                let coloring_info = ColoringInfo {
+                    asset_info_map: HashMap::from_iter([(
+                        contract_id,
+                        AssetColoringInfo {
+                            output_map: HashMap::from_iter([(vout, AMOUNT)]),
+                            static_blinding: Some(777),
+                        },
+                    )]),
+                    static_blinding: Some(777),
+                    nonce: None,
+                };
+                let result = party_send.wallet.color_psbt(&mut psbt, coloring_info);
+                if vout >= output_count {
+                    let msg = "invalid vout in output_map, does not exist in the given PSBT";
+                    assert!(
+                        matches!(&result, Err(Error::InvalidColoringInfo { details }) if details == msg),
+                        "taproot={taproot}, opreturn_index={opreturn_index:?}, vout={vout}: {result:?}"
+                    );
+                    continue;
+                }
+
+                let (fascia, beneficiaries) = result.unwrap();
+                let expected_vout = vout + u32::from(taproot && opreturn_index.is_none());
+                assert_eq!(
+                    psbt.unsigned_tx.output[expected_vout as usize],
+                    transaction.output[vout as usize]
+                );
+                assert_eq!(
+                    psbt.unsigned_tx.output.len(),
+                    output_count as usize + usize::from(opreturn_index.is_none())
+                );
+                let seal = match beneficiaries[&contract_id].first().unwrap() {
+                    BuilderSeal::Revealed(seal) => seal,
+                    BuilderSeal::Concealed(_) => panic!("revealed expected"),
+                };
+                assert_eq!(seal.vout.into_u32(), expected_vout);
+
+                let bundle = fascia.bundles().get(&contract_id).unwrap();
+                let transition = &bundle.known_transitions.iter().next().unwrap().transition;
+                let (_, assignments) = transition.assignments.iter().next().unwrap();
+                let seal = assignments
+                    .as_fungible()
+                    .first()
+                    .unwrap()
+                    .revealed_seal()
+                    .unwrap();
+                assert_eq!(seal.vout.into_u32(), expected_vout);
+            }
+        }
+    }
+}
+
+#[cfg(feature = "electrum")]
+#[test]
+#[parallel]
 fn color_psbt_fail() {
     initialize();
 
@@ -565,7 +674,12 @@ fn color_psbt_overflow_fail() {
             BdkAmount::from_sat(amt_sat),
         )
         .fee_rate(FeeRate::from_sat_per_vb_u32(FEE_RATE as u32));
-    let mut psbt = tx_builder.finish().unwrap();
+    let mut transaction = tx_builder.finish().unwrap().unsigned_tx;
+    let mut output = transaction.output[0].clone();
+    output.value = BdkAmount::from_sat(output.value.to_sat() / 2);
+    transaction.output[0].value -= output.value;
+    transaction.output.push(output);
+    let mut psbt = Psbt::from_unsigned_tx(transaction).unwrap();
     let output_map: HashMap<u32, u64> = HashMap::from_iter([(0, u64::MAX), (1, 1)]);
     let asset_coloring_info = AssetColoringInfo {
         output_map,
@@ -584,7 +698,7 @@ fn color_psbt_overflow_fail() {
     let msg = "total amount in output_map exceeds u64::MAX";
     assert!(matches!(result, Err(Error::InvalidColoringInfo { details: m }) if m == msg));
 
-    // vout in output_map overflows u32 when shifted by 1 for the OP_RETURN output
+    // The largest vout is rejected before shifting for the OP_RETURN output.
     let address = BdkAddress::from_str(&recv_party.get_address()).unwrap();
     let mut tx_builder = party_send.wallet.bdk_wallet_mut().build_tx();
     tx_builder
@@ -609,7 +723,7 @@ fn color_psbt_overflow_fail() {
         nonce: None,
     };
     let result = party_send.wallet.color_psbt(&mut psbt, coloring_info);
-    let msg = "vout in output_map is too large";
+    let msg = "invalid vout in output_map, does not exist in the given PSBT";
     assert!(matches!(result, Err(Error::InvalidColoringInfo { details: m }) if m == msg));
 }
 

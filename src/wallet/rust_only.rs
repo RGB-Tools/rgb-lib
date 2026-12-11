@@ -7,7 +7,7 @@ use super::*;
 /// RGB asset-specific information to color a transaction
 #[derive(Debug, Clone)]
 pub struct AssetColoringInfo {
-    /// Map of vouts and asset amounts to color the transaction outputs
+    /// Map of vouts in the original PSBT and asset amounts to color the transaction outputs
     pub output_map: HashMap<u32, u64>,
     /// Static blinding to keep the transaction construction deterministic
     pub static_blinding: Option<u64>,
@@ -63,10 +63,8 @@ impl Wallet {
             Err(ExtractTxError::MissingInputValue { tx }) => tx, // required for non-standard TXs
             Err(e) => return Err(InternalError::from(e).into()),
         };
-        let mut opreturn_first = false;
-        if transaction.output.iter().any(|o| o.script_pubkey.is_p2tr()) {
-            opreturn_first = true;
-        }
+        let original_output_count = transaction.output.len();
+        let mut opreturn_inserted_first = false;
 
         if !transaction
             .output
@@ -77,8 +75,9 @@ impl Wallet {
                 value: BdkAmount::ZERO,
                 script_pubkey: ScriptBuf::new_op_return([]),
             };
-            if opreturn_first {
+            if transaction.output.iter().any(|o| o.script_pubkey.is_p2tr()) {
                 transaction.output.insert(0, opreturn_output);
+                opreturn_inserted_first = true;
             } else {
                 transaction.output.push(opreturn_output);
             }
@@ -137,7 +136,12 @@ impl Wallet {
                 if amount == 0 {
                     continue;
                 }
-                if opreturn_first {
+                if vout as usize >= original_output_count {
+                    return Err(Error::InvalidColoringInfo {
+                        details: s!("invalid vout in output_map, does not exist in the given PSBT"),
+                    });
+                }
+                if opreturn_inserted_first {
                     vout = vout
                         .checked_add(1)
                         .ok_or_else(|| Error::InvalidColoringInfo {
@@ -150,11 +154,6 @@ impl Wallet {
                         .ok_or_else(|| Error::InvalidColoringInfo {
                             details: s!("total amount in output_map exceeds u64::MAX"),
                         })?;
-                if vout as usize > psbt.outputs.len() {
-                    return Err(Error::InvalidColoringInfo {
-                        details: s!("invalid vout in output_map, does not exist in the given PSBT"),
-                    });
-                }
                 let graph_seal = if let Some(blinding) = asset_coloring_info.static_blinding {
                     GraphSeal::with_blinded_vout(vout, blinding)
                 } else {
