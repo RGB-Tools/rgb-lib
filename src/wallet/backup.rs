@@ -598,6 +598,20 @@ fn stream_be32_nonce(
     nonce.into()
 }
 
+// A short chunk must mean EOF, not a short read, since it is authenticated as the last chunk.
+fn read_backup_chunk(reader: &mut impl Read, buffer: &mut [u8]) -> io::Result<usize> {
+    let mut filled = 0;
+    while filled < buffer.len() {
+        match reader.read(&mut buffer[filled..]) {
+            Ok(0) => break,
+            Ok(count) => filled += count,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(filled)
+}
+
 fn encrypt_file(
     path_cleartext: &PathBuf,
     path_encrypted: &PathBuf,
@@ -619,7 +633,7 @@ fn encrypt_file(
 
     // encrypt file
     loop {
-        let read_count = source_file.read(&mut buffer)?;
+        let read_count = read_backup_chunk(&mut source_file, &mut buffer)?;
         let is_last = read_count != BACKUP_BUFFER_LEN_ENCRYPT;
         if !is_last && position == u32::MAX {
             return Err(Error::Internal {
@@ -663,7 +677,7 @@ fn decrypt_file(
 
     // decrypt file
     loop {
-        let read_count = source_file.read(&mut buffer)?;
+        let read_count = read_backup_chunk(&mut source_file, &mut buffer)?;
         if read_count == BACKUP_BUFFER_LEN_DECRYPT {
             if position == u32::MAX {
                 return Err(Error::Internal {
@@ -696,6 +710,102 @@ mod tests {
     use super::*;
     use crate::keys::generate_keys;
     use crate::wallet::test::PrivateDataDir;
+
+    struct ShortReads<'a> {
+        data: &'a [u8],
+        interrupted: bool,
+    }
+
+    impl Read for ShortReads<'_> {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            self.interrupted = !self.interrupted;
+            if self.interrupted {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            let len = buffer.len().min(7);
+            self.data.read(&mut buffer[..len])
+        }
+    }
+
+    #[test]
+    fn backup_chunk_handles_short_and_interrupted_reads() {
+        for chunk_len in [BACKUP_BUFFER_LEN_ENCRYPT, BACKUP_BUFFER_LEN_DECRYPT] {
+            for len in [0, 1, chunk_len - 1, chunk_len, chunk_len + 1, 2 * chunk_len] {
+                let data: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
+                let mut reader = ShortReads {
+                    data: &data,
+                    interrupted: false,
+                };
+                let mut buffer = vec![0u8; chunk_len];
+                for chunk in data.chunks_exact(chunk_len) {
+                    assert_eq!(
+                        read_backup_chunk(&mut reader, &mut buffer).unwrap(),
+                        chunk_len
+                    );
+                    assert_eq!(buffer, chunk);
+                }
+                let remainder = data.chunks_exact(chunk_len).remainder();
+                assert_eq!(
+                    read_backup_chunk(&mut reader, &mut buffer).unwrap(),
+                    remainder.len()
+                );
+                assert_eq!(&buffer[..remainder.len()], remainder);
+                assert_eq!(read_backup_chunk(&mut reader, &mut buffer).unwrap(), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn backup_chunk_propagates_read_errors() {
+        struct FailingReader;
+
+        impl Read for FailingReader {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                Err(io::Error::other("read failed"))
+            }
+        }
+
+        let mut reader = b"partial chunk".as_slice().chain(FailingReader);
+        let mut buffer = [0u8; BACKUP_BUFFER_LEN_ENCRYPT];
+        let error = read_backup_chunk(&mut reader, &mut buffer).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Other);
+        assert_eq!(error.to_string(), "read failed");
+    }
+
+    #[test]
+    fn backup_encryption_roundtrip_at_chunk_boundaries() {
+        let dir = tempfile::tempdir().unwrap();
+        let cleartext_path = dir.path().join("backup.zip");
+        let encrypted_path = dir.path().join("backup.enc");
+        let pub_data = BackupPubData {
+            scrypt_params: ScryptParams::new(Some(1), Some(1), Some(1)),
+            salt: "abcdefghijklmnopqrstuvwx".to_string(),
+            nonce: "abcdefghijklmnopqrs".to_string(),
+            version: BACKUP_VERSION,
+        };
+        for len in [
+            0,
+            1,
+            BACKUP_BUFFER_LEN_ENCRYPT - 1,
+            BACKUP_BUFFER_LEN_ENCRYPT,
+            BACKUP_BUFFER_LEN_ENCRYPT + 1,
+            2 * BACKUP_BUFFER_LEN_ENCRYPT,
+            2 * BACKUP_BUFFER_LEN_ENCRYPT + 1,
+        ] {
+            let data: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
+            fs::write(&cleartext_path, &data).unwrap();
+            encrypt_file(&cleartext_path, &encrypted_path, "password", &pub_data).unwrap();
+            assert!(!cleartext_path.exists());
+            // Full chunks are followed by a final chunk, even when the latter is empty.
+            let chunk_count = len / BACKUP_BUFFER_LEN_ENCRYPT + 1;
+            assert_eq!(
+                fs::read(&encrypted_path).unwrap().len(),
+                len + chunk_count * 16
+            );
+            decrypt_file(&encrypted_path, &cleartext_path, "password", &pub_data).unwrap();
+            assert_eq!(fs::read(&cleartext_path).unwrap(), data);
+        }
+    }
 
     fn package_backup(archive_path: &PathBuf, backup_path: &PathBuf) {
         let files = get_backup_paths(backup_path.parent().unwrap()).unwrap();
