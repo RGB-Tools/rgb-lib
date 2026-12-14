@@ -1939,9 +1939,9 @@ pub trait WalletOnline: WalletOffline {
 
     /// Locate the destinations at which the consignment pays this recipient: each is a bundle and,
     /// for witness receives, a vout of its witness TX, with the assignments to the recipient's seal
-    /// that are unspent within the consignment. What is received must be unspent within the
-    /// consignment: only this wallet can spend it, so a consignment spending it is not paying this
-    /// wallet.
+    /// whose transition has nothing spent within the consignment. What is received must be unspent
+    /// within the consignment: only this wallet can spend it, so a consignment spending it is not
+    /// paying this wallet.
     ///
     /// The spent outputs are the inputs of the known transitions (see `known_spent_opouts`), which
     /// only the deterministic validation checks, so the result can be trusted only for a
@@ -2019,7 +2019,7 @@ pub trait WalletOnline: WalletOffline {
 
             payment_seals.into_iter().filter_map(move |payment_seal| {
                 let mut receiving = self.assignments_for_bundle(witness_bundle, payment_seal);
-                receiving.retain(|opout, _| !spent.contains(opout));
+                receiving.retain(|opout, _| !spent.iter().any(|s| s.op == opout.op));
                 (!receiving.is_empty()).then_some(ConsignmentPayment {
                     bundle: witness_bundle,
                     payment_seal,
@@ -2769,9 +2769,7 @@ pub trait WalletOnline: WalletOffline {
     }
 
     /// The payments (see `find_payments`) to `transfer` that no transfer other than `except` has
-    /// received yet, and whether any was left out as received. A payer spending the change of an
-    /// earlier payment to a reusable blind invoice carries it, to the same seal, in the
-    /// consignment history.
+    /// received yet, and whether any was left out as received.
     fn new_payments<'c>(
         &self,
         txn: &DbTxn,
