@@ -8,6 +8,226 @@ use utils::*;
 #[test]
 #[parallel]
 #[serial(hub)]
+fn threshold_one() {
+    initialize();
+    for (threshold_colored, threshold_vanilla) in [(1, 1), (1, 2), (2, 1)] {
+        run_threshold_one(threshold_colored, threshold_vanilla);
+    }
+}
+
+#[cfg(feature = "electrum")]
+fn approve_threshold_operation<'a, H>(
+    operation_idx: i32,
+    threshold: u8,
+    initiator: &mut MultisigParty<'a>,
+    other: &mut MultisigParty<'a>,
+) where
+    H: OperationHandler,
+    H::Details: Sanitizable,
+{
+    assert_eq!(initiator.get_op(operation_idx).threshold, Some(threshold));
+    // At threshold 1, the other cosigner only syncs the completed operation.
+    let (mut ackers, mut others) = if threshold == 1 {
+        (vec![initiator], vec![other])
+    } else {
+        (vec![initiator, other], vec![])
+    };
+    operation_complete::<H>(operation_idx, &mut ackers, &mut [], &mut others, true);
+}
+
+#[cfg(feature = "electrum")]
+fn run_threshold_one(threshold_colored: u8, threshold_vanilla: u8) {
+    println!("threshold_colored={threshold_colored}, threshold_vanilla={threshold_vanilla}");
+    op_counter_reset();
+
+    let bitcoin_network = BitcoinNetwork::Regtest;
+    let random_str: String = rand::rng()
+        .sample_iter(&Alphanumeric)
+        .take(6)
+        .map(char::from)
+        .collect();
+    let wlt_1_keys = generate_keys(bitcoin_network, WitnessVersion::Taproot);
+    let wlt_2_keys = generate_keys(bitcoin_network, WitnessVersion::Taproot);
+    let cosigners = vec![
+        Cosigner::from_keys(&wlt_1_keys, None),
+        Cosigner::from_keys(&wlt_2_keys, None),
+    ];
+    let cosigner_xpubs: Vec<String> = cosigners
+        .iter()
+        .map(|c| c.account_xpub_colored.clone())
+        .collect();
+    let root_keypair = KeyPair::new();
+    let cosigner_tokens: Vec<String> = cosigner_xpubs
+        .iter()
+        .map(|xpub| create_token(&root_keypair, Role::Cosigner(xpub.clone()), None))
+        .collect();
+    write_hub_config(
+        &cosigner_xpubs,
+        threshold_colored,
+        threshold_vanilla,
+        root_keypair.public().to_bytes_hex(),
+        None,
+    );
+    restart_multisig_hub();
+
+    let multisig_wlt_keys = MultisigKeys::new(cosigners, threshold_colored, threshold_vanilla);
+    let mut wlt_1_multisig = get_test_ms_wallet(&multisig_wlt_keys, format!("{random_str}_1"));
+    let wlt_1_multisig_online = ms_go_online(&mut wlt_1_multisig, &cosigner_tokens[0]);
+    let mut wlt_2_multisig = get_test_ms_wallet(&multisig_wlt_keys, format!("{random_str}_2"));
+    let wlt_2_multisig_online = ms_go_online(&mut wlt_2_multisig, &cosigner_tokens[1]);
+    let wlt_1_singlesig = get_test_wallet_with_keys(&wlt_1_keys);
+    let wlt_2_singlesig = get_test_wallet_with_keys(&wlt_2_keys);
+    let mut wlt_1 = ms_party!(
+        &wlt_1_singlesig,
+        &mut wlt_1_multisig,
+        wlt_1_multisig_online,
+        &cosigner_xpubs[0]
+    );
+    let mut wlt_2 = ms_party!(
+        &wlt_2_singlesig,
+        &mut wlt_2_multisig,
+        wlt_2_multisig_online,
+        &cosigner_xpubs[1]
+    );
+
+    send_sats_to_address(wlt_1.get_address(), Some(30_000));
+    mine(false);
+
+    // UTXO creation requires the vanilla threshold, independently of the colored one.
+    let op_init = wlt_1.create_utxos_init(false, None, None, FEE_RATE);
+    approve_threshold_operation::<CreateUtxosHandler>(
+        op_init.operation_idx,
+        threshold_vanilla,
+        &mut wlt_1,
+        &mut wlt_2,
+    );
+    check_last_transaction(
+        &mut [&mut wlt_1, &mut wlt_2],
+        &op_init.psbt,
+        &TransactionType::CreateUtxos,
+    );
+    mine(false);
+
+    let IssuedAsset::Ifa(asset) = issue_asset(
+        &mut wlt_1,
+        &mut [&mut wlt_2],
+        AssetSchema::Ifa,
+        Some(&[AMOUNT_SMALL]),
+        Some(&[AMOUNT_INFLATION]),
+    ) else {
+        unreachable!()
+    };
+    // Burning requires the colored threshold, independently of the vanilla one.
+    let op_init = wlt_2.burn_init(&asset.asset_id, 1, None);
+    approve_threshold_operation::<BurnHandler>(
+        op_init.operation_idx,
+        threshold_colored,
+        &mut wlt_2,
+        &mut wlt_1,
+    );
+    settle_transfer(
+        &mut [&mut wlt_1, &mut wlt_2],
+        &mut [] as &mut [&mut MultisigParty],
+        Some(&asset.asset_id),
+        None,
+        Some(&op_init.psbt),
+        false,
+    );
+    let remaining = AMOUNT_SMALL - 1;
+    check_asset_balance(
+        &[&wlt_1, &wlt_2],
+        &asset.asset_id,
+        (remaining, remaining, remaining),
+    );
+
+    let mut receiver = get_funded_party!();
+
+    // Sending BTC uses the vanilla threshold.
+    let amount_sat = 1000;
+    let op_init = wlt_1.send_btc_init(&receiver.get_address(), amount_sat);
+    approve_threshold_operation::<SendBtcHandler>(
+        op_init.operation_idx,
+        threshold_vanilla,
+        &mut wlt_1,
+        &mut wlt_2,
+    );
+    check_last_transaction(
+        &mut [&mut wlt_1, &mut wlt_2],
+        &op_init.psbt,
+        &TransactionType::SendBtc,
+    );
+    let txid = Psbt::from_str(&op_init.psbt)
+        .unwrap()
+        .get_txid()
+        .to_string();
+    mine_tx(&txid);
+    let transactions = receiver.list_transactions_with_sync();
+    let received = transactions.iter().find(|tx| tx.txid == txid).unwrap();
+    assert_eq!(received.received, amount_sat);
+    assert!(received.confirmation_time.is_some());
+
+    // Sending RGB uses the colored threshold, including consignment posting at threshold 1.
+    let receive_data = receiver.blind_receive();
+    let amount = 2;
+    let recipient_map = HashMap::from([(
+        asset.asset_id.clone(),
+        vec![Recipient {
+            assignment: Assignment::Fungible(amount),
+            recipient_id: receive_data.recipient_id,
+            public_key: Some(receive_data.public_key),
+            expiration_timestamp: Some(receive_data.expiration_timestamp),
+            encryption: Encryption::Optional,
+            witness_data: None,
+            transport_endpoints: TRANSPORT_ENDPOINTS.clone(),
+        }],
+    )]);
+    let op_init = wlt_2.send_init(recipient_map);
+    approve_threshold_operation::<SendRgbHandler>(
+        op_init.operation_idx,
+        threshold_colored,
+        &mut wlt_2,
+        &mut wlt_1,
+    );
+    settle_transfer(
+        &mut [&mut wlt_1, &mut wlt_2],
+        &mut [&mut receiver],
+        Some(&asset.asset_id),
+        None,
+        Some(&op_init.psbt),
+        true,
+    );
+    check_last_transaction(
+        &mut [&mut wlt_1, &mut wlt_2],
+        &op_init.psbt,
+        &TransactionType::RgbSend,
+    );
+    check_transfer_status(
+        &[&wlt_1, &wlt_2],
+        &[Some(&asset.asset_id)],
+        None,
+        None,
+        TransferStatus::Settled,
+    );
+    check_transfer_status(
+        &[&receiver],
+        &[Some(&asset.asset_id)],
+        None,
+        None,
+        TransferStatus::Settled,
+    );
+    let remaining = remaining - amount;
+    check_asset_balance(
+        &[&wlt_1, &wlt_2],
+        &asset.asset_id,
+        (remaining, remaining, remaining),
+    );
+    check_asset_balance(&[&receiver], &asset.asset_id, (amount, amount, amount));
+}
+
+#[cfg(feature = "electrum")]
+#[test]
+#[parallel]
+#[serial(hub)]
 fn success() {
     initialize();
     op_counter_reset();
