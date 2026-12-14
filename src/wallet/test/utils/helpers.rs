@@ -1241,19 +1241,50 @@ pub(crate) fn expires_at_proxy(expires_at: String) -> (mockito::ServerGuard, moc
     (server, mock)
 }
 
-// proxy that forwards every call to the real one, except ack.post responses releasing the signed
-// TX, where it's replaced with the given one, encrypted for the given recipient with the real
-// sender's operation seed. Populate the seed after sending, before the recipient ACKs.
+// what a hostile sender proxy releases in place of the signed TX of an operation
+#[cfg(feature = "electrum")]
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum HostileRelease {
+    // a payload that is not base64
+    InvalidBase64,
+    // a payload that cannot be decrypted
+    InvalidCiphertext,
+    // a hash that is not one
+    InvalidHash,
+    // a payload that, once decrypted, is not a TX
+    InvalidTx,
+    // a valid TX other than the one the consignment is anchored to
+    OtherTx,
+    // the expected TX with its witnesses stripped, which doesn't change its txid, encrypted with a
+    // key of the proxy, returned as the sender's
+    StrippedWitnesses,
+    // the TX as the real proxy releases it
+    Untouched,
+}
+
+// proxy that forwards every call to the real one, except ack.post responses, where the signed TX
+// is released as `release` says, which can be changed between calls: both in place of the TX the
+// real proxy releases and when the real proxy answers with an error (e.g. to the recipient of a
+// donation, an operation it doesn't know). Payloads are encrypted for the given recipient with the
+// real sender's operation seed, to be set after sending, before the recipient ACKs
 #[cfg(feature = "electrum")]
 pub(crate) fn released_tx_proxy(
-    tx_bytes: Vec<u8>,
+    release: Arc<std::sync::Mutex<HostileRelease>>,
     recipient_pubkey_hex: &str,
     sender_seed: Arc<std::sync::OnceLock<[u8; 32]>>,
 ) -> (mockito::ServerGuard, mockito::Mock, String) {
     let recipient_pk =
         verifying_key_from_bytes(&hex::decode(recipient_pubkey_hex).unwrap()).unwrap();
-    let tx_hash = sha256_digest(&tx_bytes);
-    let signed_tx_hash = hex::encode(tx_hash);
+    // payload, hash and sender pubkey releasing the given bytes, encrypted with the given key
+    let encrypt = move |bytes: &[u8], sk: &ed25519_dalek::SigningKey| {
+        let sym_key = derive_shared(sk, &recipient_pk).unwrap().sym_key;
+        let hash = sha256_digest(bytes);
+        (
+            general_purpose::STANDARD.encode(encrypt_blob(bytes, &sym_key, &hash).unwrap()),
+            hex::encode(hash),
+            hex::encode(sk.verifying_key().as_bytes()),
+        )
+    };
     let mut server = mockito::Server::new();
     let mock = server
         .mock("POST", "/json-rpc")
@@ -1261,29 +1292,77 @@ pub(crate) fn released_tx_proxy(
             let body = req.body().unwrap().clone();
             let is_ack_post = String::from_utf8_lossy(&body).contains("\"ack.post\"");
             let res = forward_to_proxy(req, body);
-            if !is_ack_post {
+            let release = *release.lock().unwrap();
+            if !is_ack_post || matches!(release, HostileRelease::Untouched) {
                 return res;
             }
             let mut res: serde_json::Value = serde_json::from_slice(&res).unwrap();
-            if let Some(result) = res.get_mut("result").and_then(|r| r.as_object_mut())
-                && result.get("signed_tx").is_some_and(|tx| !tx.is_null())
-            {
-                let sender_sk = ed25519_from_seed(
-                    sender_seed
-                        .get()
-                        .expect("sender seed must be set before ACK"),
-                );
-                let sender_pk = hex::encode(sender_sk.verifying_key().as_bytes());
-                assert_eq!(
-                    result.get("sender_pk").and_then(|pk| pk.as_str()),
-                    Some(sender_pk.as_str())
-                );
-                let sym_key = derive_shared(&sender_sk, &recipient_pk).unwrap().sym_key;
-                let signed_tx = general_purpose::STANDARD
-                    .encode(encrypt_blob(&tx_bytes, &sym_key, &tx_hash).unwrap());
-                result.insert(s!("signed_tx"), signed_tx.into());
-                result.insert(s!("signed_tx_hash"), signed_tx_hash.clone().into());
+            let released = res
+                .get("result")
+                .and_then(|r| r.get("signed_tx"))
+                .is_some_and(|tx| !tx.is_null());
+            let failed = res.get("error").is_some_and(|e| !e.is_null());
+            if !released && !failed {
+                return serde_json::to_vec(&res).unwrap();
             }
+            let sender_sk = ed25519_from_seed(
+                sender_seed
+                    .get()
+                    .expect("sender seed must be set before the ACK"),
+            );
+            let other_tx = bitcoin::consensus::serialize(
+                &bitcoin::blockdata::constants::genesis_block(bitcoin::Network::Regtest).txdata[0],
+            );
+            let (signed_tx, signed_tx_hash, sender_pk) = match release {
+                HostileRelease::InvalidBase64 => {
+                    let (_, hash, pk) = encrypt(&other_tx, &sender_sk);
+                    (s!("!"), hash, pk)
+                }
+                HostileRelease::InvalidCiphertext => {
+                    let (_, hash, pk) = encrypt(&other_tx, &sender_sk);
+                    (general_purpose::STANDARD.encode([0; 32]), hash, pk)
+                }
+                HostileRelease::InvalidHash => {
+                    let (blob, _, pk) = encrypt(&other_tx, &sender_sk);
+                    (blob, s!("invalid"), pk)
+                }
+                HostileRelease::InvalidTx => encrypt(b"not a transaction", &sender_sk),
+                HostileRelease::OtherTx => encrypt(&other_tx, &sender_sk),
+                HostileRelease::StrippedWitnesses => {
+                    // the real proxy released the TX, encrypted with the sender's operation key
+                    let result = &res["result"];
+                    let (_, _, sender_pk) = encrypt(&[], &sender_sk);
+                    assert_eq!(result["sender_pk"].as_str(), Some(sender_pk.as_str()));
+                    let sym_key = derive_shared(&sender_sk, &recipient_pk).unwrap().sym_key;
+                    let tx_bytes = decrypt_blob(
+                        &general_purpose::STANDARD
+                            .decode(result["signed_tx"].as_str().unwrap())
+                            .unwrap(),
+                        &sym_key,
+                        &decode_hash_hex(result["signed_tx_hash"].as_str().unwrap()).unwrap(),
+                    )
+                    .unwrap();
+                    let mut tx: bitcoin::Transaction =
+                        bitcoin::consensus::deserialize(&tx_bytes).unwrap();
+                    assert!(tx.input.iter().all(|i| !i.witness.is_empty()));
+                    tx.input.iter_mut().for_each(|i| i.witness.clear());
+                    encrypt(
+                        &bitcoin::consensus::serialize(&tx),
+                        &ed25519_from_seed(&[2; 32]),
+                    )
+                }
+                HostileRelease::Untouched => unreachable!("returned above"),
+            };
+            let mut result = match res.get("result") {
+                Some(result) if result.is_object() => result.clone(),
+                _ => serde_json::json!({ "result": true }),
+            };
+            result["sender_pk"] = sender_pk.into();
+            result["signed_tx"] = signed_tx.into();
+            result["signed_tx_hash"] = signed_tx_hash.into();
+            let res = res.as_object_mut().unwrap();
+            res.remove("error");
+            res.insert(s!("result"), result);
             serde_json::to_vec(&res).unwrap()
         })
         .expect_at_least(1)

@@ -1763,8 +1763,8 @@ pub trait WalletOnline: WalletOffline {
         recipient_seed: &[u8],
         has_broadcast_deadline: bool,
     ) -> Result<bool, Error> {
-        // These keys are local transfer state, so invalid keys must fail the refresh instead of
-        // being treated as an invalid payload from the proxy.
+        // these keys are local transfer state, so invalid keys must fail the refresh instead of
+        // being treated as an invalid payload from the proxy
         let sym_key = Self::shared_key(recipient_seed, sender_pubkey_hex)?;
         let decoded_tx = || -> Result<(BdkTransaction, Vec<u8>), Error> {
             let enc = general_purpose::STANDARD
@@ -2467,8 +2467,8 @@ pub trait WalletOnline: WalletOffline {
                             .try_as_ref()
                             .and_then(|txid| txid.as_deref())
                             .ok_or(InternalError::Unexpected)?;
-                        // Authenticate with the sender key bound to the consignment, never a key
-                        // supplied by the proxy in the ACK response (the txid excludes witnesses).
+                        // authenticate with the sender key bound to the consignment, never a key
+                        // supplied by the proxy in the ACK response (the txid excludes witnesses)
                         self.broadcast_received_tx(
                             transfer,
                             expected_txid,
@@ -5475,8 +5475,8 @@ pub trait WalletOnline: WalletOffline {
 
         let released = match (res.signed_tx, res.signed_tx_hash) {
             (Some(signed_tx), Some(signed_tx_hash)) => {
-                // Reuse the authenticated sender key saved with the consignment, rather than
-                // trusting the key returned by the sender proxy.
+                // reuse the authenticated sender key saved with the consignment, rather than
+                // trusting the key returned by the sender proxy
                 let meta: ReceivedConsignmentMeta = serde_json::from_str(&fs::read_to_string(
                     self.get_receive_consignment_meta_path(&transfer),
                 )?)
