@@ -1442,12 +1442,29 @@ pub(crate) fn proxy_failing(
     forward_failed: bool,
     code: i64,
 ) -> (mockito::ServerGuard, mockito::Mock, String) {
+    proxy_failing_while(
+        fail_method,
+        forward_failed,
+        code,
+        Arc::new(AtomicBool::new(true)),
+    )
+}
+
+// proxy like the one of `proxy_failing`, failing calls to `fail_method` only while `failing` is set
+#[cfg(feature = "electrum")]
+pub(crate) fn proxy_failing_while(
+    fail_method: &'static str,
+    forward_failed: bool,
+    code: i64,
+    failing: Arc<AtomicBool>,
+) -> (mockito::ServerGuard, mockito::Mock, String) {
     let mut server = mockito::Server::new();
     let mock = server
         .mock("POST", "/json-rpc")
         .with_body_from_request(move |req| {
             let body = req.body().unwrap().clone();
-            let fail = String::from_utf8_lossy(&body).contains(fail_method);
+            let fail = failing.load(Ordering::Relaxed)
+                && String::from_utf8_lossy(&body).contains(fail_method);
             let forwarded = if fail && !forward_failed {
                 vec![]
             } else {

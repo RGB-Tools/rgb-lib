@@ -1147,12 +1147,16 @@ pub trait WalletOnline: WalletOffline {
         {
             return Ok(TryFailBatchTransferOutcome::Refreshed);
         }
+        let send_cancelled = self.is_send_cancelled(batch_transfer);
         // an outgoing transfer every recipient ACKed has had its TX released: if it's still waiting
         // for the counterparty (e.g. its TX is not broadcast as an invoice has expired) it can only
         // be failed after spending one of the TX inputs (v1.0-changes-spec.md 6.1), which is not
         // supported, or once one of them has been spent by another confirmed transaction, which the
-        // refresh above detects
-        if !batch_transfer.incoming && batch_transfer.status == TransferStatus::WaitingCounterparty
+        // refresh above detects. A send cancelled when it was ended (see `is_send_cancelled`) is an
+        // exception: its signed TX was revoked before any recipient could obtain it
+        if !batch_transfer.incoming
+            && batch_transfer.status == TransferStatus::WaitingCounterparty
+            && !send_cancelled
         {
             // read from the DB, as the refresh above may have just stored the ACKs
             let transfers = txn.get_batch_transfer_transfers(batch_transfer.idx)?;
@@ -1169,6 +1173,18 @@ pub trait WalletOnline: WalletOffline {
         if revoke_released && !batch_transfer.incoming {
             match self.clean_sender_ack(txn, batch_transfer, db_data)? {
                 CleanAckOutcome::Revoked => {}
+                // once every recipient has ACKed the sender proxy no longer tells an operation
+                // whose signed TX was revoked apart from one whose signed TX was released. A send
+                // cancelled when it was ended had it revoked then, before any recipient could
+                // obtain it, so it's failed. The proxy is still asked, as it may have restored its
+                // data from before the revocation (e.g. from a backup): it's then revoked again,
+                // unless a recipient ACKed and obtained it meanwhile, a risk that is accepted
+                CleanAckOutcome::Released if send_cancelled => {
+                    info!(
+                        self.logger(),
+                        "Every recipient ACKed the send cancelled when it was ended, failing it"
+                    );
+                }
                 // the TX was already released to a recipient, who may still broadcast it: deny
                 CleanAckOutcome::Released => return Ok(TryFailBatchTransferOutcome::Denied),
                 // the proxy no longer knows the operation (e.g. it dropped its data), so whether
@@ -1214,6 +1230,18 @@ pub trait WalletOnline: WalletOffline {
         }
         self.fail_batch_transfer(txn, batch_transfer)?;
         Ok(TryFailBatchTransferOutcome::Failed)
+    }
+
+    /// Whether the given batch transfer is a send cancelled when it was ended: its signed TX was
+    /// revoked on the sender proxy after a post error, before any recipient could obtain it, so
+    /// the send can no longer complete (see `send_end_impl`).
+    fn is_send_cancelled(&self, batch_transfer: &DbBatchTransfer) -> bool {
+        !batch_transfer.incoming
+            && batch_transfer.txid.as_ref().is_some_and(|txid| {
+                self.get_transfer_dir(txid)
+                    .join(SEND_CANCELLED_FILE)
+                    .exists()
+            })
     }
 
     /// Whether the given batch transfer is a mint that has not reached mint_end yet.
@@ -4851,6 +4879,17 @@ pub trait WalletOnline: WalletOffline {
         }
         if !transfers.iter().all(|t| t.ack == Some(true)) {
             return Ok(None);
+        }
+
+        // a send cancelled when it was ended (see `is_send_cancelled`) is not broadcast, as the
+        // caller was told it can no longer complete: no recipient could obtain its signed TX, so
+        // it's left to be failed, unless the TX is found on-chain
+        if self.is_send_cancelled(batch_transfer) {
+            debug!(
+                self.logger(),
+                "Every recipient ACKed the send cancelled when it was ended, not broadcasting it"
+            );
+            return self.complete_batch_if_tx_on_chain(txn, batch_transfer);
         }
 
         // every recipient has ACKed: broadcast the transaction if transfer hasn't expired

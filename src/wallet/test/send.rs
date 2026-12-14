@@ -14981,6 +14981,156 @@ fn send_post_error_revoked() {
     );
 }
 
+/// A send that was begun saving its transfer and then cancelled while being ended (its signed TX
+/// revoked on the sender proxy after a post error) can be failed, to spend its inputs again, also
+/// once the recipient has ACKed: the sender proxy then refuses to revoke the signed TX again, as
+/// if it had been released, while the recipient never obtained it.
+#[cfg(feature = "electrum")]
+#[test]
+#[parallel]
+fn send_post_error_revoked_fail_after_ack() {
+    initialize();
+
+    let amount: u64 = 66;
+
+    let mut party = get_funded_party!();
+    let mut rcv_party = get_funded_party!();
+    let asset = party.issue_asset_nia(None);
+    let issue_outpoint = send_post_error_issue_outpoint(&mut party, &asset.asset_id);
+
+    // the recipient proxy stores the consignment, then answers the post with an error
+    let (_server, _mock, rcv_endpoint) = proxy_failing("consignment.post", true, -32000);
+    let receive_data = rcv_party.blind_receive_with_endpoints(None, vec![rcv_endpoint.clone()]);
+    let recipient_map =
+        send_post_error_recipient_map(&asset.asset_id, amount, &receive_data, &rcv_endpoint);
+
+    // the sender proxy revokes the signed TX before the recipient can ACK, so the send is
+    // cancelled, leaving the transfer saved when it began, which reserves its inputs
+    let begin = party.send_begin_result(&recipient_map).unwrap();
+    let batch_transfer_idx = begin.batch_transfer_idx.unwrap();
+    let signed_psbt = party.wallet.sign_psbt(begin.psbt, None).unwrap();
+    let txid = psbt_txid(&signed_psbt);
+    let result = party.wallet.send_end(party.online, signed_psbt.clone());
+    assert_matches!(result, Err(Error::NoValidTransportEndpoint));
+    let result = party.wallet.send_end(party.online, signed_psbt.clone());
+    assert_matches!(result, Err(Error::SendCancelled));
+    assert!(party.check_test_transfer_status_sender(&txid, TransferStatus::Initiated));
+    assert_eq!(party.get_asset_balance(&asset.asset_id).spendable, 0);
+
+    // the recipient gets the consignment and ACKs, but can't obtain the signed TX
+    rcv_party.wait_for_refresh(None);
+    assert!(rcv_party.check_test_transfer_status_recipient(
+        &receive_data.recipient_id,
+        TransferStatus::WaitingBroadcast
+    ));
+
+    // the sender fails the send it can no longer complete
+    assert!(party.fail_transfers_single(batch_transfer_idx));
+    assert!(party.check_test_transfer_status_sender(&txid, TransferStatus::Failed));
+    let result = party.wallet.send_end(party.online, signed_psbt);
+    assert_matches!(result, Err(Error::CannotEndTransfer { txid: t }) if t == txid);
+
+    // the recipient still can't obtain the signed TX, so the inputs are unspent and the sender
+    // can spend its whole balance again
+    rcv_party.refresh_result(None, &[]).unwrap();
+    assert!(rcv_party.check_test_transfer_status_recipient(
+        &receive_data.recipient_id,
+        TransferStatus::WaitingBroadcast
+    ));
+    assert!(send_post_error_is_unspent(&issue_outpoint));
+    assert_eq!(
+        party.get_asset_balance(&asset.asset_id),
+        Balance {
+            settled: AMOUNT,
+            future: AMOUNT,
+            spendable: AMOUNT,
+        }
+    );
+}
+
+/// A send saved as waiting for the counterparty, as a recipient may have its consignment, and then
+/// cancelled when ended again (its signed TX revoked on the sender proxy after another post error)
+/// is not broadcast once the recipient ACKs and can be failed, to spend its inputs again.
+#[cfg(feature = "electrum")]
+#[test]
+#[parallel]
+fn send_post_error_revoked_on_retry_fail_after_ack() {
+    initialize();
+
+    let amount: u64 = 66;
+
+    let mut party = get_funded_party!();
+    let mut rcv_party = get_funded_party!();
+    let asset = party.issue_asset_nia(None);
+    let issue_outpoint = send_post_error_issue_outpoint(&mut party, &asset.asset_id);
+
+    // the recipient proxy stores the consignment, then answers the post with an error, while the
+    // sender proxy fails to revoke the signed TX at first
+    let (_rcv_server, _rcv_mock, rcv_endpoint) = proxy_failing("consignment.post", true, -32000);
+    let clean_failing = Arc::new(AtomicBool::new(true));
+    let (_snd_server, _snd_mock, snd_endpoint) =
+        proxy_failing_while("ack.clean", false, -32000, clean_failing.clone());
+    let receive_data = rcv_party.blind_receive_with_endpoints(None, vec![rcv_endpoint.clone()]);
+    let signed_psbt = send_post_error_begin(
+        &mut party,
+        &asset.asset_id,
+        amount,
+        &receive_data,
+        &rcv_endpoint,
+        &snd_endpoint,
+    );
+    let txid = psbt_txid(&signed_psbt);
+
+    // the recipient may obtain the signed TX, so the send is saved
+    party
+        .wallet
+        .send_end(party.online, signed_psbt.clone())
+        .unwrap();
+    assert!(party.check_test_transfer_status_sender(&txid, TransferStatus::WaitingCounterparty));
+    let (_, _, batch_transfer) = party.get_test_transfer_sender(&txid);
+
+    // ending the send again, the post fails again and the sender proxy revokes the signed TX: the
+    // send is cancelled, while staying saved
+    clean_failing.store(false, Ordering::Relaxed);
+    let result = party.wallet.send_end(party.online, signed_psbt.clone());
+    assert_matches!(result, Err(Error::NoValidTransportEndpoint));
+    let result = party.wallet.send_end(party.online, signed_psbt.clone());
+    assert_matches!(result, Err(Error::SendCancelled));
+    assert!(party.check_test_transfer_status_sender(&txid, TransferStatus::WaitingCounterparty));
+
+    // the recipient gets the consignment and ACKs, but can't obtain the signed TX
+    rcv_party.wait_for_refresh(None);
+    assert!(rcv_party.check_test_transfer_status_recipient(
+        &receive_data.recipient_id,
+        TransferStatus::WaitingBroadcast
+    ));
+
+    // the sender doesn't broadcast the TX of the cancelled send
+    party.refresh_result(None, &[]).unwrap();
+    assert!(party.check_test_transfer_status_sender(&txid, TransferStatus::WaitingCounterparty));
+    assert!(send_post_error_is_unspent(&issue_outpoint));
+
+    // the sender fails the send, which every recipient has ACKed
+    assert!(party.fail_transfers_single(batch_transfer.idx));
+    assert!(party.check_test_transfer_status_sender(&txid, TransferStatus::Failed));
+
+    // the inputs are unspent and the sender can spend its whole balance again
+    rcv_party.refresh_result(None, &[]).unwrap();
+    assert!(rcv_party.check_test_transfer_status_recipient(
+        &receive_data.recipient_id,
+        TransferStatus::WaitingBroadcast
+    ));
+    assert!(send_post_error_is_unspent(&issue_outpoint));
+    assert_eq!(
+        party.get_asset_balance(&asset.asset_id),
+        Balance {
+            settled: AMOUNT,
+            future: AMOUNT,
+            spendable: AMOUNT,
+        }
+    );
+}
+
 #[cfg(feature = "electrum")]
 #[test]
 #[parallel]
