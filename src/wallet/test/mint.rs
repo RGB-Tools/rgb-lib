@@ -52,17 +52,20 @@ fn inspect_send_schema_rules(
             MIN_CONFIRMATIONS,
             default_send_expiration(),
             Some(PROXY_ENDPOINT.clone()),
-            true,
+            false,
         )
         .unwrap();
-    inspect_schema_rules(
+    let transition_types = inspect_schema_rules(
         party,
         &res.psbt,
-        &res.details.fascia_path,
+        res.details.fascia_path.as_ref().unwrap(),
         res.details.entropy,
         asset_id,
         AssetSchema::Bfa,
-    )
+    );
+    // the send was only begun to inspect it
+    assert!(party.fail_transfers_single(res.batch_transfer_idx.unwrap()));
+    transition_types
 }
 
 #[cfg(feature = "electrum")]

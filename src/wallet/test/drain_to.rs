@@ -128,15 +128,25 @@ fn drain_to_begin_and_end_success() {
     let address = rcv_party.get_address();
     let bak_info_before = party.db_backup_info();
 
-    // drain_to_begin does not update backup_info
+    // a dry-run drain_to_begin does not update backup_info
+    party
+        .wallet
+        .drain_to_begin(party.online, address.clone(), FEE_RATE, true)
+        .unwrap();
+    let bak_info_after_dry_run = party.db_backup_info();
+    assert_eq!(
+        bak_info_after_dry_run.last_operation_timestamp,
+        bak_info_before.last_operation_timestamp
+    );
+
+    // drain_to_begin updates backup_info
     let unsigned_psbt = party
         .wallet
-        .drain_to_begin(party.online, address, FEE_RATE, true)
+        .drain_to_begin(party.online, address, FEE_RATE, false)
         .unwrap();
     let bak_info_after_begin = party.db_backup_info();
-    assert_eq!(
-        bak_info_after_begin.last_operation_timestamp,
-        bak_info_before.last_operation_timestamp
+    assert!(
+        bak_info_after_begin.last_operation_timestamp > bak_info_before.last_operation_timestamp
     );
 
     // sign and broadcast via drain_to_end
@@ -333,10 +343,10 @@ fn reservation_interaction() {
     assert!(!reserved_inputs.is_empty());
 
     // drain always spends all wallet UTXOs, including those reserved by in-flight vanilla
-    // transactions
+    // transactions, which keep their reservation, while the other ones are reserved for the drain
     let drain_psbt_str = party
         .wallet
-        .drain_to_begin(party.online, drain_party.get_address(), FEE_RATE, true)
+        .drain_to_begin(party.online, drain_party.get_address(), FEE_RATE, false)
         .unwrap();
     let drain_psbt = Psbt::from_str(&drain_psbt_str).unwrap();
     let drain_inputs: HashSet<(String, u32)> = drain_psbt
@@ -345,11 +355,59 @@ fn reservation_interaction() {
         .iter()
         .map(|i| (i.previous_output.txid.to_string(), i.previous_output.vout))
         .collect();
-    assert!(!drain_inputs.is_empty());
+    assert!(drain_inputs.len() > reserved_inputs.len());
     assert!(
         reserved_inputs
             .iter()
             .all(|outpoint| drain_inputs.contains(outpoint))
+    );
+    let wallet_transaction_idx = |party: &SinglesigParty, txid: &str| {
+        party
+            .db_wallet_transactions()
+            .into_iter()
+            .find(|wt| wt.txid == txid)
+            .unwrap()
+            .idx
+    };
+    let send_wt_idx = wallet_transaction_idx(&party, &send_psbt.get_txid().to_string());
+    let drain_txid = drain_psbt.get_txid().to_string();
+    let drain_wt_idx = wallet_transaction_idx(&party, &drain_txid);
+    let reservations: HashMap<(String, u32), Option<i32>> = party
+        .db_reserved_txos()
+        .into_iter()
+        .map(|r| ((r.txid, r.vout), r.reserved_for_vanilla))
+        .collect();
+    assert_eq!(reservations.len(), drain_inputs.len());
+    for outpoint in &drain_inputs {
+        let expected_wt_idx = if reserved_inputs.contains(outpoint) {
+            send_wt_idx
+        } else {
+            drain_wt_idx
+        };
+        assert_eq!(reservations[outpoint], Some(expected_wt_idx));
+    }
+
+    // aborting the drain releases its own reservations only
+    party.wallet.abort_pending_vanilla_tx(drain_txid).unwrap();
+    let reserved: HashSet<(String, u32)> = party
+        .db_reserved_txos()
+        .into_iter()
+        .map(|r| (r.txid, r.vout))
+        .collect();
+    assert_eq!(reserved, reserved_inputs);
+
+    // a drain also completes while UTXOs are reserved
+    let txid = party
+        .wallet
+        .drain_to(party.online, drain_party.get_address(), FEE_RATE)
+        .unwrap();
+    assert!(!txid.is_empty());
+    let drain_wt_idx = wallet_transaction_idx(&party, &txid);
+    assert!(
+        party
+            .db_reserved_txos()
+            .iter()
+            .all(|r| r.reserved_for_vanilla != Some(drain_wt_idx))
     );
 }
 

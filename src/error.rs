@@ -952,7 +952,8 @@ pub enum Error {
         schema_id: String,
     },
 
-    /// The detected transfer is unknown
+    /// The PSBT is not of an operation that the wallet has begun: one begun as a dry run doesn't
+    /// count, as that saves nothing
     #[error("Unknown transfer: {txid}")]
     UnknownTransfer {
         /// Transfer TXID

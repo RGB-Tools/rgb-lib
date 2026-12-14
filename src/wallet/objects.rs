@@ -1364,7 +1364,10 @@ pub struct Transfer {
     /// for inflations, which produce none, and for an incoming transfer that hasn't received its
     /// consignment (or never will, as one that failed while waiting for the counterparty)
     pub consignment_path: Option<String>,
-    /// Path of the unsigned PSBT produced by the `_begin` step, when available
+    /// Path of the unsigned PSBT produced by the `_begin` step, when available: `None` for
+    /// incoming transfers and issuances, and for the operations of a wallet that shares them
+    /// (multisig), as their `_begin` step is a dry run, which saves nothing (the PSBT is in the
+    /// operation files on the hub)
     pub psbt_path: Option<String>,
 }
 
@@ -1716,7 +1719,7 @@ pub struct PsbtInspection {
 pub struct BurnBeginResult {
     /// PSBT to inspect and sign
     pub psbt: String,
-    /// Batch transfer idx, None when `dry_run: true`
+    /// Batch transfer idx, None for a dry run, which saves nothing
     pub batch_transfer_idx: Option<i32>,
     /// Operation details
     pub details: BurnDetails,
@@ -1727,8 +1730,9 @@ pub struct BurnBeginResult {
 #[cfg(feature = "_online")]
 #[cfg_attr(feature = "camel_case", serde(rename_all = "camelCase"))]
 pub struct BurnDetails {
-    /// Path to the strict-encoded fascia file, for inspection
-    pub fascia_path: String,
+    /// Path to the strict-encoded fascia file, for inspection (`None` for a dry run, which
+    /// saves nothing)
+    pub fascia_path: Option<String>,
     /// Minimum confirmations for the operation
     pub min_confirmations: u8,
     /// Entropy used for the merkle tree construction operation
@@ -1744,7 +1748,7 @@ pub struct BurnDetails {
 pub struct LinkBeginResult {
     /// PSBT to inspect and sign
     pub psbt: String,
-    /// Batch transfer idx, None when `dry_run: true`
+    /// Batch transfer idx, None for a dry run, which saves nothing
     pub batch_transfer_idx: Option<i32>,
     /// Operation details
     pub details: LinkDetails,
@@ -1755,8 +1759,9 @@ pub struct LinkBeginResult {
 #[cfg(feature = "_online")]
 #[cfg_attr(feature = "camel_case", serde(rename_all = "camelCase"))]
 pub struct LinkDetails {
-    /// Path to the strict-encoded fascia file, for inspection
-    pub fascia_path: String,
+    /// Path to the strict-encoded fascia file, for inspection (`None` for a dry run, which
+    /// saves nothing)
+    pub fascia_path: Option<String>,
     /// Minimum confirmations for the operation
     pub min_confirmations: u8,
     /// Entropy used for the merkle tree construction operation
@@ -1770,7 +1775,7 @@ pub struct LinkDetails {
 pub struct InflateBeginResult {
     /// PSBT to inspect and sign
     pub psbt: String,
-    /// Batch transfer idx, None when `dry_run: true`
+    /// Batch transfer idx, None for a dry run, which saves nothing
     pub batch_transfer_idx: Option<i32>,
     /// Operation details
     pub details: InflateDetails,
@@ -1781,8 +1786,9 @@ pub struct InflateBeginResult {
 #[cfg(feature = "_online")]
 #[cfg_attr(feature = "camel_case", serde(rename_all = "camelCase"))]
 pub struct InflateDetails {
-    /// Path to the strict-encoded fascia file, for inspection
-    pub fascia_path: String,
+    /// Path to the strict-encoded fascia file, for inspection (`None` for a dry run, which
+    /// saves nothing)
+    pub fascia_path: Option<String>,
     /// Minimum confirmations for the operation
     pub min_confirmations: u8,
     /// Entropy used for the merkle tree construction operation
@@ -1847,7 +1853,7 @@ pub struct ReceivedMint {
 pub struct SendBeginResult {
     /// PSBT to inspect and sign
     pub psbt: String,
-    /// Batch transfer idx, None when `dry_run: true`
+    /// Batch transfer idx, None for a dry run, which saves nothing
     pub batch_transfer_idx: Option<i32>,
     /// Operation details
     pub details: SendDetails,
@@ -1858,8 +1864,9 @@ pub struct SendBeginResult {
 #[cfg(feature = "_online")]
 #[cfg_attr(feature = "camel_case", serde(rename_all = "camelCase"))]
 pub struct SendDetails {
-    /// Path to the strict-encoded fascia file, for inspection
-    pub fascia_path: String,
+    /// Path to the strict-encoded fascia file, for inspection (`None` for a dry run, which
+    /// saves nothing)
+    pub fascia_path: Option<String>,
     /// Minimum confirmations for the operation
     pub min_confirmations: u8,
     /// Entropy used for the merkle tree construction operation
@@ -2212,7 +2219,7 @@ pub type TransferEndData = (String, PathBuf, InfoBatchTransfer, Fascia);
 #[cfg(feature = "_online")]
 pub struct BeginOperationData {
     pub psbt: Psbt,
-    pub transfer_dir: PathBuf,
+    pub fascia: Fascia,
     pub info_batch_transfer: InfoBatchTransfer,
     pub batch_transfer_idx: Option<i32>,
     pub opid: Option<String>,

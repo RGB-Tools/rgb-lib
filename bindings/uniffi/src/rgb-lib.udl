@@ -792,7 +792,7 @@ dictionary MultisigVotingStatus {
 
 [Remote]
 dictionary BurnDetails {
-  string fascia_path;
+  string? fascia_path;
   u8 min_confirmations;
   u64 entropy;
   string? burn_reason;
@@ -807,7 +807,7 @@ dictionary BurnBeginResult {
 
 [Remote]
 dictionary InflateDetails {
-  string fascia_path;
+  string? fascia_path;
   u8 min_confirmations;
   u64 entropy;
 };
@@ -821,7 +821,7 @@ dictionary InflateBeginResult {
 
 [Remote]
 dictionary LinkDetails {
-  string fascia_path;
+  string? fascia_path;
   u8 min_confirmations;
   u64 entropy;
 };
@@ -860,7 +860,7 @@ dictionary ReceivedMint {
 
 [Remote]
 dictionary SendDetails {
-  string fascia_path;
+  string? fascia_path;
   u8 min_confirmations;
   u64 entropy;
   boolean is_donation;

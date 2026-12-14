@@ -5287,125 +5287,7 @@ fn send_to_oneself() {
 #[cfg(feature = "electrum")]
 #[test]
 #[parallel]
-fn send_to_oneself_crash_dry_run() {
-    initialize();
-
-    let amount_1: u64 = 66;
-    let amount_2: u64 = 33;
-
-    // wallet
-    let mut party = get_funded_party!();
-
-    // issue
-    let asset = party.issue_asset_nia(None);
-
-    // self-send recipients
-    let receive_data_1 = party.blind_receive();
-    let receive_data_2 = party.witness_receive();
-    let recipient_map = HashMap::from([(
-        asset.asset_id.clone(),
-        vec![
-            Recipient {
-                assignment: Assignment::Fungible(amount_1),
-                recipient_id: receive_data_1.recipient_id.clone(),
-                public_key: Some(receive_data_1.public_key.clone()),
-                expiration_timestamp: Some(receive_data_1.expiration_timestamp),
-                encryption: Encryption::Optional,
-                witness_data: None,
-                transport_endpoints: TRANSPORT_ENDPOINTS.clone(),
-            },
-            Recipient {
-                assignment: Assignment::Fungible(amount_2),
-                recipient_id: receive_data_2.recipient_id.clone(),
-                public_key: Some(receive_data_2.public_key.clone()),
-                expiration_timestamp: Some(receive_data_2.expiration_timestamp),
-                encryption: Encryption::Optional,
-                witness_data: Some(WitnessData {
-                    amount_sat: 1000,
-                    blinding: None,
-                }),
-                transport_endpoints: TRANSPORT_ENDPOINTS.clone(),
-            },
-        ],
-    )]);
-
-    // send_begin with dry_run=true (matches the default send() path) to persists no transfer
-    let begin = party
-        .wallet
-        .send_begin(
-            party.online,
-            recipient_map.clone(),
-            false,
-            FEE_RATE,
-            MIN_CONFIRMATIONS,
-            default_send_expiration(),
-            Some(PROXY_ENDPOINT.clone()),
-            true,
-        )
-        .unwrap();
-    let signed_psbt = party.wallet.sign_psbt(begin.psbt, None).unwrap();
-
-    // first send_end "crashes" after posting the consignment but with no send transfer yet
-    println!("setting MOCK_SEND_END_CRASH");
-    MOCK_SEND_END_CRASH.replace(Some(()));
-    let crashed = party.wallet.send_end(party.online, signed_psbt.clone());
-    assert_matches!(crashed, Err(Error::Internal { .. }));
-
-    // check the send transfer was not persisted
-    let transfers = party.list_transfers(Some(&asset.asset_id));
-    assert_eq!(
-        transfers
-            .iter()
-            .filter(|t| t.kind == TransferKind::Send)
-            .count(),
-        0
-    );
-
-    // refreshing the incoming transfers accepts the (already posted) consignment and stamps
-    // the send txid onto them, so the receive transfers now share the send transaction's txid
-    party.wait_for_refresh_raw(None, Some(&[2, 3]));
-
-    // completing the send must still create the send transfers despite the receive transfers
-    // already carrying the same txid
-    let res = party.wallet.send_end(party.online, signed_psbt).unwrap();
-    assert!(!res.txid.is_empty());
-
-    let transfers = party.list_transfers(Some(&asset.asset_id));
-    assert_eq!(transfers.len(), 5);
-    assert_eq!(
-        transfers
-            .iter()
-            .filter(|t| t.kind == TransferKind::Issuance)
-            .count(),
-        1
-    );
-    assert_eq!(
-        transfers
-            .iter()
-            .filter(|t| t.kind == TransferKind::Send)
-            .count(),
-        2
-    );
-    assert_eq!(
-        transfers
-            .iter()
-            .filter(|t| t.kind == TransferKind::ReceiveBlind)
-            .count(),
-        1
-    );
-    assert_eq!(
-        transfers
-            .iter()
-            .filter(|t| t.kind == TransferKind::ReceiveWitness)
-            .count(),
-        1
-    );
-}
-
-#[cfg(feature = "electrum")]
-#[test]
-#[parallel]
-fn send_to_oneself_crash_no_dry_run() {
+fn send_to_oneself_crash() {
     initialize();
 
     let amount_1: u64 = 66;
@@ -5447,7 +5329,7 @@ fn send_to_oneself_crash_no_dry_run() {
         ],
     )]);
 
-    // send_begin with dry_run=false, so the send transfer is persisted with status Initiated
+    // send_begin persists the send transfer with status Initiated
     let begin = party
         .wallet
         .send_begin(
@@ -5499,13 +5381,14 @@ fn send_to_oneself_crash_no_dry_run() {
 
     let transfers = party.list_transfers(Some(&asset.asset_id));
     assert_eq!(transfers.len(), 5);
-    assert_eq!(
-        transfers
-            .iter()
-            .filter(|t| t.kind == TransferKind::Send)
-            .count(),
-        2
-    );
+    for (kind, count) in [
+        (TransferKind::Issuance, 1),
+        (TransferKind::Send, 2),
+        (TransferKind::ReceiveBlind, 1),
+        (TransferKind::ReceiveWitness, 1),
+    ] {
+        assert_eq!(transfers.iter().filter(|t| t.kind == kind).count(), count);
+    }
 }
 
 /// A send ended again (e.g. retried after a crash) is completed only while it's still in progress:
@@ -7649,7 +7532,8 @@ fn spend_witness_receive_utxo() {
 
     // sync DB TXOs for the receiver wallet
     party_2
-        .create_utxos_begin_result(false, None, None, FEE_RATE)
+        .wallet
+        .create_utxos_begin(party_2.online, false, None, None, FEE_RATE, false, true)
         .unwrap();
 
     // make sure the witness receive UTXO is available
@@ -14909,78 +14793,6 @@ fn send_post_error_is_unspent(outpoint: &Outpoint) -> bool {
     !miner_cli(&["gettxout", &outpoint.txid, &outpoint.vout.to_string()]).is_empty()
 }
 
-#[cfg(feature = "electrum")]
-#[test]
-#[parallel]
-fn send_post_error_revoked() {
-    initialize();
-
-    let amount: u64 = 66;
-
-    let mut party = get_funded_party!();
-    let mut rcv_party = get_funded_party!();
-    let asset = party.issue_asset_nia(None);
-    let issue_outpoint = send_post_error_issue_outpoint(&mut party, &asset.asset_id);
-
-    // the recipient proxy stores the consignment, then answers the post with an error
-    let (_server, _mock, rcv_endpoint) = proxy_failing("consignment.post", true, -32000);
-    let receive_data = rcv_party.blind_receive_with_endpoints(None, vec![rcv_endpoint.clone()]);
-    let recipient_map =
-        send_post_error_recipient_map(&asset.asset_id, amount, &receive_data, &rcv_endpoint);
-
-    // the sender proxy revokes the signed TX before the recipient can ACK, so the send fails
-    // leaving nothing behind
-    let begin = party
-        .wallet
-        .send_begin(
-            party.online,
-            recipient_map,
-            false,
-            FEE_RATE,
-            MIN_CONFIRMATIONS,
-            default_send_expiration(),
-            Some(PROXY_ENDPOINT.clone()),
-            true,
-        )
-        .unwrap();
-    let signed_psbt = party.wallet.sign_psbt(begin.psbt, None).unwrap();
-    let result = party.wallet.send_end(party.online, signed_psbt.clone());
-    assert_matches!(result, Err(Error::NoValidTransportEndpoint));
-
-    // the operation can no longer complete: ending it again tells that it was cancelled
-    let result = party.wallet.send_end(party.online, signed_psbt);
-    assert_matches!(result, Err(Error::SendCancelled));
-    assert!(
-        party
-            .list_transfers(Some(&asset.asset_id))
-            .iter()
-            .all(|t| t.kind != TransferKind::Send)
-    );
-
-    // the recipient gets the consignment and ACKs, but can't obtain the signed TX
-    rcv_party.wait_for_refresh(None);
-    assert!(rcv_party.check_test_transfer_status_recipient(
-        &receive_data.recipient_id,
-        TransferStatus::WaitingBroadcast
-    ));
-    rcv_party.refresh_result(None, &[]).unwrap();
-    assert!(rcv_party.check_test_transfer_status_recipient(
-        &receive_data.recipient_id,
-        TransferStatus::WaitingBroadcast
-    ));
-
-    // the inputs are unspent and the sender can still spend its whole balance
-    assert!(send_post_error_is_unspent(&issue_outpoint));
-    assert_eq!(
-        party.get_asset_balance(&asset.asset_id),
-        Balance {
-            settled: AMOUNT,
-            future: AMOUNT,
-            spendable: AMOUNT,
-        }
-    );
-}
-
 /// A send that was begun saving its transfer and then cancelled while being ended (its signed TX
 /// revoked on the sender proxy after a post error) can be failed, to spend its inputs again, also
 /// once the recipient has ACKed: the sender proxy then refuses to revoke the signed TX again, as
@@ -15415,6 +15227,18 @@ fn send_post_error_donation_refused_but_stored() {
     assert_eq!(rcv_party.get_asset_balance(&asset.asset_id).settled, amount);
 }
 
+// check that the send the wallet has begun is still to be ended, returning the index of its batch
+// transfer
+#[cfg(feature = "electrum")]
+fn send_post_error_initiated(party: &mut SinglesigParty, asset_id: &str) -> i32 {
+    let transfers = party.list_transfers(Some(asset_id));
+    let mut sends = transfers.iter().filter(|t| t.kind == TransferKind::Send);
+    let send = sends.next().unwrap();
+    assert_eq!(send.status, TransferStatus::Initiated);
+    assert!(sends.next().is_none());
+    send.batch_transfer_idx
+}
+
 // begin a send to the recipient of the given invoice through the given transport endpoint, with
 // the given sender proxy, returning the signed PSBT to end it with
 #[cfg(feature = "electrum")]
@@ -15438,7 +15262,7 @@ fn send_post_error_begin(
             MIN_CONFIRMATIONS,
             default_send_expiration(),
             Some(sender_transport_endpoint.to_string()),
-            true,
+            false,
         )
         .unwrap();
     party.wallet.sign_psbt(begin.psbt, None).unwrap()
@@ -15471,7 +15295,7 @@ fn send_post_error_unreachable_revoked() {
     relay.stop();
 
     // the recipient proxy cannot be reached, so the send fails: the sender proxy revokes the
-    // signed TX, leaving nothing behind but the mark that the send was cancelled
+    // signed TX and the send is marked as cancelled
     let result = party.wallet.send_end(party.online, signed_psbt.clone());
     assert_matches!(result, Err(Error::Proxy { .. }));
     let txid = Psbt::from_str(&signed_psbt)
@@ -15495,15 +15319,12 @@ fn send_post_error_unreachable_revoked() {
     let result = party.wallet.send_end(party.online, signed_psbt);
     assert_matches!(result, Err(Error::SendCancelled));
     assert!(send_cancelled_file.exists());
-    assert!(
-        party
-            .list_transfers(Some(&asset.asset_id))
-            .iter()
-            .all(|t| t.kind != TransferKind::Send)
-    );
+    let batch_transfer_idx = send_post_error_initiated(&mut party, &asset.asset_id);
 
-    // the inputs are unspent and the sender can still spend its whole balance
+    // the inputs are unspent and the sender can spend its whole balance again once it fails the
+    // send it has begun
     assert!(send_post_error_is_unspent(&issue_outpoint));
+    assert!(party.fail_transfers_single(batch_transfer_idx));
     assert_eq!(
         party.get_asset_balance(&asset.asset_id),
         Balance {
@@ -15562,7 +15383,7 @@ fn send_post_error_unreachable_revoked_expired() {
             MIN_CONFIRMATIONS,
             expiration as u64,
             Some(PROXY_ENDPOINT.clone()),
-            true,
+            false,
         )
         .unwrap();
     let signed_psbt = party.wallet.sign_psbt(begin.psbt, None).unwrap();
@@ -15574,17 +15395,12 @@ fn send_post_error_unreachable_revoked_expired() {
     assert_matches!(result, Err(Error::Proxy { .. }));
 
     // once the operation has expired the sender proxy no longer tells that its signed TX was
-    // revoked, but ending the send again still tells that it was cancelled, saving nothing
+    // revoked, but ending the send again still tells that it was cancelled, leaving it as begun
     let sleep_secs = std::cmp::max(expiration + 1 - now().unix_timestamp(), 0) as u64;
     std::thread::sleep(Duration::from_secs(sleep_secs));
     let result = party.wallet.send_end(party.online, signed_psbt);
     assert_matches!(result, Err(Error::SendCancelled));
-    assert!(
-        party
-            .list_transfers(Some(&asset.asset_id))
-            .iter()
-            .all(|t| t.kind != TransferKind::Send)
-    );
+    send_post_error_initiated(&mut party, &asset.asset_id);
 }
 
 #[cfg(feature = "electrum")]
@@ -15611,17 +15427,12 @@ fn send_post_error_unreachable_released() {
         &PROXY_ENDPOINT,
     );
 
-    // a first attempt to end the send "crashes" after posting the consignment, saving nothing
+    // a first attempt to end the send "crashes" after posting the consignment, leaving it as begun
     println!("setting MOCK_SEND_END_CRASH");
     MOCK_SEND_END_CRASH.replace(Some(()));
     let crashed = party.wallet.send_end(party.online, signed_psbt.clone());
     assert_matches!(crashed, Err(Error::Internal { .. }));
-    assert!(
-        party
-            .list_transfers(Some(&asset.asset_id))
-            .iter()
-            .all(|t| t.kind != TransferKind::Send)
-    );
+    send_post_error_initiated(&mut party, &asset.asset_id);
 
     // the recipient gets the consignment and ACKs, so the sender proxy releases the signed TX
     rcv_party.wait_for_refresh(None);
@@ -15676,17 +15487,12 @@ fn send_post_error_unreachable_not_revoked() {
         &snd_endpoint,
     );
 
-    // a first attempt to end the send "crashes" after posting the consignment, saving nothing
+    // a first attempt to end the send "crashes" after posting the consignment, leaving it as begun
     println!("setting MOCK_SEND_END_CRASH");
     MOCK_SEND_END_CRASH.replace(Some(()));
     let crashed = party.wallet.send_end(party.online, signed_psbt.clone());
     assert_matches!(crashed, Err(Error::Internal { .. }));
-    assert!(
-        party
-            .list_transfers(Some(&asset.asset_id))
-            .iter()
-            .all(|t| t.kind != TransferKind::Send)
-    );
+    send_post_error_initiated(&mut party, &asset.asset_id);
 
     // the recipient proxy can no longer be reached when ending the send again and whether the
     // signed TX has been released is not known, but the recipient may have the consignment from

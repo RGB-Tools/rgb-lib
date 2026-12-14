@@ -114,19 +114,19 @@ impl Sanitizable for NoDetails {
 
 impl Sanitizable for InflateDetails {
     fn sanitize(&mut self) {
-        self.fascia_path = sanitize_path(&self.fascia_path);
+        self.fascia_path = self.fascia_path.as_deref().map(sanitize_path);
     }
 }
 
 impl Sanitizable for BurnDetails {
     fn sanitize(&mut self) {
-        self.fascia_path = sanitize_path(&self.fascia_path);
+        self.fascia_path = self.fascia_path.as_deref().map(sanitize_path);
     }
 }
 
 impl Sanitizable for SendDetails {
     fn sanitize(&mut self) {
-        self.fascia_path = sanitize_path(&self.fascia_path);
+        self.fascia_path = self.fascia_path.as_deref().map(sanitize_path);
     }
 }
 
@@ -1452,7 +1452,7 @@ pub(super) fn inspect_inflate(
         .multisig
         .inspect_fascia(
             psbt.clone(),
-            details.fascia_path,
+            details.fascia_path.unwrap(),
             Some(details.entropy),
             MAX_FASCIA_SIZE,
             MAX_FASCIA_BUNDLES,
@@ -1528,7 +1528,7 @@ pub(super) fn inspect_burn(
         .multisig
         .inspect_fascia(
             psbt.clone(),
-            details.fascia_path,
+            details.fascia_path.unwrap(),
             Some(details.entropy),
             MAX_FASCIA_SIZE,
             MAX_FASCIA_BUNDLES,
@@ -1579,7 +1579,7 @@ pub(super) fn inspect_send(
         .multisig
         .inspect_fascia(
             psbt.to_string(),
-            details.fascia_path,
+            details.fascia_path.unwrap(),
             Some(details.entropy),
             MAX_FASCIA_SIZE,
             MAX_FASCIA_BUNDLES,
@@ -1765,6 +1765,27 @@ pub(super) fn operation_complete<H>(
     H: OperationHandler,
     H::Details: Sanitizable,
 {
+    operation_complete_with_hook::<H>(op_idx, ackers, nackers, others, approve, |_, _, _| {});
+}
+
+/// Like `operation_complete`, calling `before_final` with the ackers, nackers and others once the
+/// operation has been approved or discarded (so executed by the last voter, if approved), before
+/// the other parties sync with the hub to process its final status.
+pub(super) fn operation_complete_with_hook<H>(
+    op_idx: i32,
+    ackers: &mut [&mut MultisigParty],
+    nackers: &mut [&mut MultisigParty],
+    others: &mut [&mut MultisigParty],
+    approve: bool,
+    before_final: impl FnOnce(
+        &mut [&mut MultisigParty],
+        &mut [&mut MultisigParty],
+        &mut [&mut MultisigParty],
+    ),
+) where
+    H: OperationHandler,
+    H::Details: Sanitizable,
+{
     // stop mining so the TX broadcast by the final sign_and_ack doesn't get confirmed
     // before callers check the unconfirmed state
     let _mining_guard = stop_mining();
@@ -1930,6 +1951,8 @@ pub(super) fn operation_complete<H>(
             }
         }
     }
+
+    before_final(ackers, nackers, others);
 
     // final situation
     // - ackers

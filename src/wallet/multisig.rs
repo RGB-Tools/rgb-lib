@@ -747,7 +747,7 @@ impl OperationHandler for SendRgbHandler {
     type Details = SendDetails;
 
     fn extract_details(files: &[FileResponse]) -> Result<Self::Details, Error> {
-        let fascia_path = extract_fascia_path(files)?;
+        let fascia_path = Some(extract_fascia_path(files)?);
         let info_batch_transfer = InfoBatchTransfer::extract_from_files(files)?;
         if !info_batch_transfer.is_operation(&TypeOfTransition::Transfer) {
             return Err(Error::MultisigUnexpectedData {
@@ -821,7 +821,7 @@ impl OperationHandler for InflateHandler {
     type Details = InflateDetails;
 
     fn extract_details(files: &[FileResponse]) -> Result<Self::Details, Error> {
-        let fascia_path = extract_fascia_path(files)?;
+        let fascia_path = Some(extract_fascia_path(files)?);
         let info_batch_transfer = InfoBatchTransfer::extract_from_files(files)?;
         if !info_batch_transfer.is_operation(&TypeOfTransition::Inflate) {
             return Err(Error::MultisigUnexpectedData {
@@ -901,7 +901,7 @@ impl OperationHandler for BurnHandler {
     type Details = BurnDetails;
 
     fn extract_details(files: &[FileResponse]) -> Result<Self::Details, Error> {
-        let fascia_path = extract_fascia_path(files)?;
+        let fascia_path = Some(extract_fascia_path(files)?);
         let info_batch_transfer = InfoBatchTransfer::extract_from_files(files)?;
         if !info_batch_transfer.is_operation(&TypeOfTransition::Burn) {
             return Err(Error::MultisigUnexpectedData {
@@ -2366,8 +2366,10 @@ impl MultisigWallet {
         let psbt = match post_data {
             PostData::Psbt(psbt) => psbt,
             PostData::BeginOperationData(begin_operation_data) => {
-                let fascia_path = begin_operation_data.transfer_dir.join(FASCIA_FILE);
-                files.push((FileType::Fascia, FileSource::Path(fascia_path)));
+                files.push((
+                    FileType::Fascia,
+                    FileSource::Bytes(fascia_to_bytes(&begin_operation_data.fascia)?),
+                ));
                 let transfer_metadata_bytes =
                     serde_json::to_vec(&begin_operation_data.info_batch_transfer)
                         .expect("serializable");

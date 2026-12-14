@@ -540,10 +540,18 @@ pub trait WalletOnline: WalletOffline {
             r#type: ActiveValue::Set(r#type),
             ..Default::default()
         })?;
+        // an input already reserved by another operation keeps that reservation: only a drain,
+        // which spends all the UTXOs of the wallet, selects one
+        let reserved: HashSet<BdkOutPoint> = txn
+            .iter_reserved_txos()?
+            .into_iter()
+            .map(BdkOutPoint::from)
+            .collect();
         let reservations: Vec<DbReservedTxoActMod> = psbt
             .unsigned_tx
             .input
             .iter()
+            .filter(|i| !reserved.contains(&i.previous_output))
             .map(|i| DbReservedTxoActMod {
                 txid: ActiveValue::Set(i.previous_output.txid.to_string()),
                 vout: ActiveValue::Set(i.previous_output.vout),
@@ -576,9 +584,13 @@ pub trait WalletOnline: WalletOffline {
         Ok(())
     }
 
-    /// Check that the PSBT being ended is of the given vanilla operation: an RGB operation (which
-    /// has a transfer directory) or another vanilla one (as recorded by a non-dry-run begin) would
+    /// Check that the PSBT being ended is of the given vanilla operation, as recorded when it
+    /// was begun: an RGB operation (which has a transfer directory) or another vanilla one would
     /// be completed skipping its checks and steps.
+    ///
+    /// A PSBT of no operation the wallet has begun, which includes the one of a dry run, is
+    /// refused, unless the wallet shares its operations: it then ends the ones other wallets
+    /// have begun, which it has no record of.
     fn check_vanilla_end(
         &self,
         txn: &DbTxn,
@@ -589,13 +601,14 @@ pub trait WalletOnline: WalletOffline {
         if self.get_transfer_dir(&txid).exists() {
             return Err(Error::WrongOperation { txid });
         }
-        if let Some((wallet_transaction, _)) =
-            txn.get_wallet_transaction_with_reserved_txos_by_txid(&txid)?
-            && wallet_transaction.r#type != r#type
-        {
-            return Err(Error::WrongOperation { txid });
+        match txn.get_wallet_transaction_with_reserved_txos_by_txid(&txid)? {
+            Some((wallet_transaction, _)) if wallet_transaction.r#type != r#type => {
+                Err(Error::WrongOperation { txid })
+            }
+            Some(_) => Ok(()),
+            None if self.shares_operations() => Ok(()),
+            None => Err(Error::UnknownTransfer { txid }),
         }
-        Ok(())
     }
 
     fn finalize_vanilla_wallet_transaction(
@@ -5997,7 +6010,6 @@ pub trait WalletOnline: WalletOffline {
         txn: &DbTxn,
         psbt: &mut Psbt,
         transfer_info_map: &mut BTreeMap<String, InfoAssetTransfer>,
-        transfer_dir: PathBuf,
         donation: bool,
         unspents: Vec<LocalUnspent>,
         stock: &mut RgbStock<'_>,
@@ -6498,8 +6510,6 @@ pub trait WalletOnline: WalletOffline {
         let fascia = psbt.rgb_commit().map_err(InternalError::from)?;
         strip_rgb_data(psbt);
         check_psbt_parsable(psbt)?;
-        create_dir_synced(&transfer_dir)?;
-        write_fascia(&transfer_dir.join(FASCIA_FILE), &fascia)?;
 
         let witness_txid = psbt.get_txid();
         for (asset_id, transfer_info) in transfer_info_map.iter_mut() {
@@ -6616,7 +6626,7 @@ pub trait WalletOnline: WalletOffline {
 
         let created_at = now().unix_timestamp();
 
-        // save batch transfer data to file (for operation finalization)
+        // what, with the fascia, is needed to end the operation
         let info_batch_transfer = InfoBatchTransfer {
             btc_change,
             extra_allocations,
@@ -6629,15 +6639,11 @@ pub trait WalletOnline: WalletOffline {
             sender_transport_endpoint,
             operation_secret_key,
         };
-        let serialized_info =
-            serde_json::to_string(&info_batch_transfer).map_err(InternalError::from)?;
-        let info_file = transfer_dir.join(TRANSFER_DATA_FILE);
-        atomic_write(&info_file, serialized_info.as_bytes())?;
 
         Ok(PrepareRgbPsbtResult::Success(Box::new(
             BeginOperationData {
                 psbt: psbt.clone(),
-                transfer_dir: transfer_dir.clone(),
+                fascia,
                 info_batch_transfer,
                 batch_transfer_idx: None,
                 opid,
@@ -7036,8 +7042,8 @@ pub trait WalletOnline: WalletOffline {
         }
 
         for (asset_id, transfer_info) in info_contents.transfers.iter() {
-            // hash of the plaintext consignment for this asset, if already generated: a non-dry-run
-            // begin saves the transfers before generating the consignments (see the backfill in
+            // hash of the plaintext consignment for this asset, if already generated: a begin
+            // saves the transfers before generating the consignments (see the backfill in
             // update_or_save_transfers) and an inflation never produces one
             let consignment_hash = consignment_hashes.get(asset_id).cloned();
             let asset_transfer = DbAssetTransferActMod {
@@ -7271,7 +7277,7 @@ pub trait WalletOnline: WalletOffline {
             updated.status = ActiveValue::Set(status);
             txn.update_batch_transfer(&mut updated)?;
 
-            // a non-dry-run begin saves the transfers before generating the consignments, so their
+            // a begin saves the transfers before generating the consignments, so their
             // consignment_hash is None: backfill it now that the consignments exist (for a transfer
             // or a burn, an inflation never produces one)
             for (asset_id, consignment_hash) in consignment_hashes {
@@ -7290,7 +7296,7 @@ pub trait WalletOnline: WalletOffline {
                 let transfers = txn.iter_transfers()?;
                 let batch_data = existing.get_transfers(&asset_transfers, &transfers)?;
                 // copy the used flags set while posting consignments to the DB rows persisted by
-                // a non-dry-run begin; only actual recipients have transport endpoints, so
+                // the begin; only actual recipients have transport endpoints, so
                 // non-user-driven asset transfers (extra allocations) are never visited
                 let db_transfers: Vec<&DbTransfer> = batch_data
                     .asset_transfers_data
@@ -7589,20 +7595,13 @@ pub trait WalletOnline: WalletOffline {
         Ok(())
     }
 
-    fn setup_transfer_directory(&self, receive_ids: Vec<String>) -> Result<PathBuf, Error> {
-        let mut receive_ids_dedup = receive_ids.clone();
-        receive_ids_dedup.sort();
-        receive_ids_dedup.dedup();
-        if receive_ids.len() != receive_ids_dedup.len() {
+    /// Check that no recipient ID is given more than once to an operation.
+    fn check_recipient_ids_unique(receive_ids: &[String]) -> Result<(), Error> {
+        let unique: HashSet<&String> = receive_ids.iter().collect();
+        if receive_ids.len() != unique.len() {
             return Err(Error::RecipientIDDuplicated);
         }
-        let mut hasher = DefaultHasher::new();
-        receive_ids.hash(&mut hasher);
-        let transfer_dir = self.get_transfer_dir(&hasher.finish().to_string());
-        if transfer_dir.exists() {
-            fs::remove_dir_all(&transfer_dir)?;
-        }
-        Ok(transfer_dir)
+        Ok(())
     }
 
     /// Prepare the PSBT of an operation on a single asset (an inflation, a burn or a mint),
@@ -7617,7 +7616,6 @@ pub trait WalletOnline: WalletOffline {
         &mut self,
         txn: &DbTxn,
         transfer_info: InfoAssetTransfer,
-        transfer_dir: PathBuf,
         unspents: Vec<LocalUnspent>,
         input_unspents: &[LocalUnspent],
         witness_recipients: &Vec<(ScriptBuf, u64)>,
@@ -7636,7 +7634,6 @@ pub trait WalletOnline: WalletOffline {
             match self.prepare_transfer_psbt(
                 txn,
                 &mut transfer_info_map,
-                transfer_dir.clone(),
                 false,
                 unspents.clone(),
                 input_unspents,
@@ -7685,7 +7682,6 @@ pub trait WalletOnline: WalletOffline {
         &mut self,
         txn: &DbTxn,
         transfer_info_map: &mut BTreeMap<String, InfoAssetTransfer>,
-        transfer_dir: PathBuf,
         donation: bool,
         unspents: Vec<LocalUnspent>,
         input_unspents: &[LocalUnspent],
@@ -7723,7 +7719,6 @@ pub trait WalletOnline: WalletOffline {
             txn,
             &mut psbt,
             transfer_info_map,
-            transfer_dir.clone(),
             donation,
             unspents,
             stock,
@@ -7739,28 +7734,33 @@ pub trait WalletOnline: WalletOffline {
             PrepareRgbPsbtResult::Success(begin_operation_data) => begin_operation_data,
         };
 
-        // rename transfer directory
-        let txid = psbt
-            .clone()
-            .extract_tx()
-            .map_err(InternalError::from)?
-            .compute_txid()
-            .to_string();
-        let new_transfer_dir = self.get_transfer_dir(&txid);
-        fs::rename(transfer_dir, &new_transfer_dir)?;
-        sync_dir(self.get_transfers_dir())?;
-
-        // persist the unsigned PSBT
-        atomic_write(
-            &new_transfer_dir.join(UNSIGNED_PSBT_FILE),
-            begin_operation_data.psbt.to_string().as_bytes(),
-        )?;
-
-        // update transfer_dir to the new (renamed) directory
+        // a dry run saves nothing, so its PSBT cannot be used to end the operation
         let mut begin_operation_data = begin_operation_data;
-        begin_operation_data.transfer_dir = new_transfer_dir;
-
         if !dry_run {
+            // save what is needed to end the operation to its transfer directory
+            let txid = psbt
+                .clone()
+                .extract_tx()
+                .map_err(InternalError::from)?
+                .compute_txid()
+                .to_string();
+            let transfer_dir = self.get_transfer_dir(&txid);
+            create_dir_synced(&transfer_dir)?;
+            write_fascia(
+                &transfer_dir.join(FASCIA_FILE),
+                &begin_operation_data.fascia,
+            )?;
+            let serialized_info = serde_json::to_string(&begin_operation_data.info_batch_transfer)
+                .map_err(InternalError::from)?;
+            atomic_write(
+                &transfer_dir.join(TRANSFER_DATA_FILE),
+                serialized_info.as_bytes(),
+            )?;
+            atomic_write(
+                &transfer_dir.join(UNSIGNED_PSBT_FILE),
+                begin_operation_data.psbt.to_string().as_bytes(),
+            )?;
+
             // save transfer to DB with Initiated status to reserve the UTXOs; no consignment has
             // been generated yet, their hashes get backfilled when the operation ends
             let batch_transfer_idx = self.save_transfers(
@@ -7788,8 +7788,9 @@ pub trait WalletOnline: WalletOffline {
         fascia: Fascia,
         sync_tte_used: bool,
     ) -> Result<i32, Error> {
-        // save the transfers before broadcasting, so that after a dry-run begin the outputs the
-        // wallet creates for itself are registered before the broadcast syncs them (see
+        // save the transfers before broadcasting, so that when this wallet didn't begin the
+        // operation (one it shares with other wallets, which it has saved nothing of) the outputs
+        // it creates for itself are registered before the broadcast syncs them (see
         // update_db_colored_txos_from_bdk): one on an address that also receives transfers would
         // otherwise be taken for the payment of a witness receive
         let batch_transfer_idx = self.update_or_save_transfers(
@@ -7956,7 +7957,7 @@ pub trait WalletOnline: WalletOffline {
             .flatten()
             .map(|r| r.recipient_id.clone())
             .collect();
-        let transfer_dir = self.setup_transfer_directory(receive_ids)?;
+        Self::check_recipient_ids_unique(&receive_ids)?;
 
         let mut rejected = HashSet::new();
         let mut reject_lists = HashMap::new();
@@ -8057,7 +8058,6 @@ pub trait WalletOnline: WalletOffline {
             match self.prepare_transfer_psbt(
                 txn,
                 &mut transfer_info_map,
-                transfer_dir.clone(),
                 donation,
                 unspents.clone(),
                 &input_unspents,
@@ -8637,12 +8637,11 @@ pub trait WalletOnline: WalletOffline {
             .iter()
             .map(|lr| lr.recipient_id.clone())
             .collect();
-        let transfer_dir = self.setup_transfer_directory(receive_ids)?;
+        Self::check_recipient_ids_unique(&receive_ids)?;
 
         self.prepare_single_asset_psbt(
             txn,
             transfer_info,
-            transfer_dir,
             unspents,
             &input_unspents,
             &witness_recipients,
@@ -8656,9 +8655,8 @@ pub trait WalletOnline: WalletOffline {
     }
 
     /// Check that the operation of the given signed PSBT can still be ended. An operation saved by
-    /// a non-dry-run begin is ended (e.g. again, retried after a crash) only while it's still
-    /// initiated: one that has failed or progressed must not be broadcast again nor have its
-    /// status brought back.
+    /// its begin is ended (e.g. again, retried after a crash) only while it's still initiated: one
+    /// that has failed or progressed must not be broadcast again nor have its status brought back.
     fn check_end_initiated(&self, txn: &DbTxn, signed_psbt: &Psbt) -> Result<(), Error> {
         let txid = signed_psbt.unsigned_tx.compute_txid().to_string();
         if let Some(existing) = txn
@@ -8769,15 +8767,10 @@ pub trait WalletOnline: WalletOffline {
             beneficiaries_blinded: vec![],
             beneficiaries_witness: vec![],
         };
-        // the operation has no recipient, so there's no recipient ID to name its transfer
-        // directory: a random one keeps concurrent operations apart until the TXID replaces it
-        let dir_id = rand::rng().random_range(0..u64::MAX).to_string();
-        let transfer_dir = self.setup_transfer_directory(vec![dir_id])?;
 
         self.prepare_single_asset_psbt(
             txn,
             transfer_info,
-            transfer_dir,
             unspents,
             &input_unspents,
             &vec![],
@@ -9122,12 +9115,11 @@ pub trait WalletOnline: WalletOffline {
             .iter()
             .map(|lr| lr.recipient_id.clone())
             .collect();
-        let transfer_dir = self.setup_transfer_directory(receive_ids)?;
+        Self::check_recipient_ids_unique(&receive_ids)?;
 
         let begin_operation_data = self.prepare_single_asset_psbt(
             txn,
             transfer_info.clone(),
-            transfer_dir,
             unspents,
             &input_unspents,
             &witness_recipients,

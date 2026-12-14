@@ -246,7 +246,7 @@ fn send_beside_fungible() {
         .wallet
         .inspect_fascia(
             res.psbt.clone(),
-            res.details.fascia_path.clone(),
+            res.details.fascia_path.clone().unwrap(),
             Some(res.details.entropy),
             MAX_FASCIA_SIZE,
             MAX_FASCIA_BUNDLES,
@@ -429,15 +429,24 @@ fn fail() {
     let mut party_2 = get_empty_party!();
     let result = link_end_result(&mut party_2, &signed_link_psbt);
     assert_matches!(result, Err(Error::UnknownTransfer { txid }) if txid == link_txid);
+    // link_end: link begun as a dry run
+    let result = link_end_result(&mut party, &signed_link_psbt);
+    assert_matches!(result, Err(Error::UnknownTransfer { txid }) if txid == link_txid);
     // link_end: PSBT of another operation
-    let unsigned_psbt = party.burn_begin(&asset.asset_id, 1, None);
-    let signed_psbt = party.wallet.sign_psbt(unsigned_psbt, None).unwrap();
+    let burn_res = party.burn_begin_result(&asset.asset_id, 1, None).unwrap();
+    let signed_psbt = party.wallet.sign_psbt(burn_res.psbt, None).unwrap();
     let txid = psbt_txid(&signed_psbt);
     let result = link_end_result(&mut party, &signed_psbt);
     assert_matches!(result, Err(Error::WrongOperation { txid: t }) if t == txid);
+    assert!(party.fail_transfers_single(burn_res.batch_transfer_idx.unwrap()));
     // another operation's end: PSBT of a link
+    let link_res =
+        link_begin_result(&mut party, &asset.asset_id, &replacement.asset_id, false).unwrap();
+    let signed_link_psbt = party.wallet.sign_psbt(link_res.psbt, None).unwrap();
+    let link_txid = psbt_txid(&signed_link_psbt);
     let result = party.burn_end_result(&signed_link_psbt);
     assert_matches!(result, Err(Error::WrongOperation { txid: t }) if t == link_txid);
+    assert!(party.fail_transfers_single(link_res.batch_transfer_idx.unwrap()));
 
     // send: the link right to more than one recipient
     let receive_data_1 = rcv_party.blind_receive();

@@ -577,15 +577,21 @@ pub(crate) fn check_psbt_parsable(psbt: &Psbt) -> Result<(), Error> {
         })
 }
 
+/// The serialization of a fascia, as it's saved to its file.
+#[cfg(any(feature = "_online", feature = "rgb_fs_store_migration"))]
+pub(crate) fn fascia_to_bytes(fascia: &Fascia) -> Result<Vec<u8>, Error> {
+    Ok(fascia
+        .to_strict_serialized::<FASCIA_MAX_LEN>()
+        .map_err(|e| Error::Internal {
+            details: format!("cannot serialize fascia: {e}"),
+        })?
+        .release())
+}
+
 /// Write a fascia file atomically, so a crash mid-write cannot leave a torn one behind.
 #[cfg(any(feature = "_online", feature = "rgb_fs_store_migration"))]
 pub(crate) fn write_fascia(path: &Path, fascia: &Fascia) -> Result<(), Error> {
-    let bytes = fascia
-        .to_strict_serialized::<FASCIA_MAX_LEN>()
-        .map_err(|e| Error::Internal {
-            details: format!("cannot serialize fascia {}: {e}", path.display()),
-        })?;
-    atomic_write(path, &bytes)
+    atomic_write(path, &fascia_to_bytes(fascia)?)
 }
 
 pub(crate) fn hash_file(path: &Path) -> Result<String, Error> {

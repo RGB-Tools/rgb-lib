@@ -973,10 +973,16 @@ fn witness_receive_replaced() {
     let mut rcv_party = get_funded_party!();
     let asset = party.issue_asset_nia(None);
 
-    // the replacement, spending every UTXO of the sender at a higher fee rate: signed before the
-    // send and never completed, so the sender does not know about it
+    // the replacement, spending every UTXO of the sender at a higher fee rate: prepared as a dry
+    // run and signed before the send, so the sender does not know about it
     let unsigned_psbt = party
-        .drain_to_begin_result(&miner_cli(&["getnewaddress"]), FEE_RATE * 10)
+        .wallet
+        .drain_to_begin(
+            party.online,
+            miner_cli(&["getnewaddress"]),
+            FEE_RATE * 10,
+            true,
+        )
         .unwrap();
     let signed_psbt = party.wallet.sign_psbt(unsigned_psbt, None).unwrap();
     let finalized: Value =

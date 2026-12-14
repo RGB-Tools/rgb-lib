@@ -2025,17 +2025,37 @@ fn send_to_oneself() {
     // no blocks until the receive transfers have been checked in status WaitingConfirmations
     let guard = stop_mining();
     let op_init_rgb = wlt_1.send_init(recipient_map);
-    operation_complete::<SendRgbHandler>(
+    let send_txid = psbt_txid(&op_init_rgb.psbt);
+    // send_init calls send_begin with dry_run=true, which saves no send transfers: each party
+    // saves them when it executes the approved operation
+    operation_complete_with_hook::<SendRgbHandler>(
         op_init_rgb.operation_idx,
         &mut [&mut wlt_1, &mut wlt_2],
         &mut [],
         &mut [&mut wlt_3],
         true,
+        |ackers, _, others| {
+            // the last acker has executed the operation, posting the consignment: the parties
+            // that are still to execute it accept the consignment when refreshing, which sets
+            // the send txid on their receive transfers before their send transfers are saved
+            let check_receive_only = |party: &mut MultisigParty| {
+                party.refresh_result(None, &[]).unwrap();
+                let batch_transfers = party.db_batch_transfers_filtered(&send_txid);
+                assert_eq!(batch_transfers.len(), 2);
+                assert!(batch_transfers.iter().all(|bt| bt.incoming));
+            };
+            check_receive_only(ackers[0]);
+            check_receive_only(others[0]);
+        },
     );
+    // each party has saved the send transfers, alongside the receive ones with the same txid
+    for party in [&wlt_1, &wlt_2, &wlt_3] {
+        let batch_transfers = party.db_batch_transfers_filtered(&send_txid);
+        assert_eq!(batch_transfers.iter().filter(|bt| bt.incoming).count(), 2);
+        assert_eq!(batch_transfers.iter().filter(|bt| !bt.incoming).count(), 1);
+    }
     // operation_complete calls refresh for all parties (via sync_with_hub),
     // so the receive transfers are now in WaitingConfirmations status
-    //
-    // send_init calls send_begin with dry_run=true so there are no send transfers yet
     check_transfer_status(
         &[&wlt_1, &wlt_2, &wlt_3],
         &[Some(&nia_asset.asset_id)],

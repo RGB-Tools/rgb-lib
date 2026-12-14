@@ -729,6 +729,8 @@ mod delete_transfers;
 #[cfg(feature = "electrum")]
 mod drain_to;
 #[cfg(feature = "electrum")]
+mod dry_run;
+#[cfg(feature = "electrum")]
 mod export_contract;
 #[cfg(feature = "electrum")]
 mod fail_transfers;

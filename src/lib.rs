@@ -259,8 +259,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(feature = "_online")]
 use std::{
     cmp::{max, min},
-    collections::hash_map::{DefaultHasher, Entry},
-    hash::Hasher,
+    collections::hash_map::Entry,
 };
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -581,10 +580,10 @@ use crate::wallet::utils::INDEXER_BATCH_SIZE;
 use crate::wallet::utils::INDEXER_PARALLEL_REQUESTS;
 #[cfg(any(feature = "electrum", feature = "esplora"))]
 use crate::wallet::utils::INDEXER_STOP_GAP;
-#[cfg(feature = "_online")]
-use crate::wallet::utils::write_fascia;
 #[cfg(feature = "wallet")]
 use crate::wallet::utils::{check_psbt_parsable, strip_rgb_data};
+#[cfg(feature = "_online")]
+use crate::wallet::utils::{fascia_to_bytes, write_fascia};
 #[cfg(feature = "_online")]
 use crate::{
     api::{

@@ -497,14 +497,14 @@ fn unclaimed_output_blocked_while_receive_pending() {
     assert!(!txo(&rcv_party).pending_witness);
 }
 
-/// After a dry-run begin, the outputs a wallet reusing its colored address creates for itself on it
-/// are registered before the end broadcasts them, so they're not taken for the payment of a witness
-/// receive pending on the address: the change of a donation send and of an inflation, whose new
-/// supply goes to new addresses.
+/// The outputs a wallet reusing its colored address creates for itself on it with an operation it
+/// begins and then ends are registered before the end broadcasts them, so they're not taken for the
+/// payment of a witness receive pending on the address: the change of a donation send and of an
+/// inflation, whose new supply goes to new addresses.
 #[cfg(feature = "electrum")]
 #[test]
 #[parallel]
-fn own_outputs_registered_after_dry_run() {
+fn own_outputs_registered_before_broadcast() {
     initialize();
 
     let amount: u64 = 66;
@@ -519,8 +519,7 @@ fn own_outputs_registered_after_dry_run() {
         .witness_receive_result(TRANSPORT_ENDPOINTS.clone(), Some(first))
         .unwrap();
 
-    // a donation send, begun as a dry run: its change follows the OP_RETURN output and the
-    // recipient one
+    // a donation send: its change follows the OP_RETURN output and the recipient one
     let asset = party.issue_asset_nia(None);
     let receive_data = rcv_party.witness_receive();
     let begin = party
@@ -538,10 +537,10 @@ fn own_outputs_registered_after_dry_run() {
             MIN_CONFIRMATIONS,
             default_send_expiration(),
             Some(PROXY_ENDPOINT.clone()),
-            true,
+            false,
         )
         .unwrap();
-    assert!(begin.batch_transfer_idx.is_none());
+    assert!(begin.batch_transfer_idx.is_some());
     let signed_psbt = party.wallet.sign_psbt(begin.psbt, None).unwrap();
     let OperationResult { txid, .. } = party.wallet.send_end(party.online, signed_psbt).unwrap();
     assert_eq!(party.tx_outputs(&txid)[2].script_pubkey, colored_script);
@@ -549,7 +548,7 @@ fn own_outputs_registered_after_dry_run() {
     assert!(change.exists);
     assert!(!change.pending_witness);
 
-    // an inflation, begun as a dry run
+    // an inflation
     let asset_ifa = party.issue_asset_ifa(Some(&[AMOUNT]), Some(&[AMOUNT]), None);
     let inflation_amounts = [1, 2];
     let unsigned_psbt = party.inflate_begin(&asset_ifa.asset_id, &inflation_amounts);
