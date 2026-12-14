@@ -12865,6 +12865,416 @@ fn hostile_sender_proxy_expiration() {
     assert_eq!(batch_transfer.broadcast_deadline, None);
 }
 
+/// Malformed releases must not strand an ACKed receive, and proxy keys must not authenticate
+/// replacement witnesses. Direct checks run without sockets; ACK checks use a local mock proxy.
+#[cfg(feature = "electrum")]
+fn invalid_released_tx_impl(check_ack: bool) {
+    let data_dir = PrivateDataDir::new();
+    let mut party = offline_party!(data_dir.wallet(true, None));
+    let receive_data = party
+        .wallet
+        .witness_receive(
+            None,
+            None,
+            Assignment::Any,
+            ReceiveAmountPolicy::Whatever,
+            default_rcv_expiration(),
+            vec![],
+            MIN_CONFIRMATIONS,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+    let transfer = party.get_test_transfer_recipient(&receive_data.recipient_id);
+    let (_, mut batch_transfer) = party.get_test_transfer_related(&transfer);
+    let recipient_seed = batch_transfer.operation_secret_key.clone().unwrap();
+    let recipient_sk = ed25519_from_seed(recipient_seed.as_slice().try_into().unwrap());
+    let sender_sk = ed25519_from_seed(&[1; 32]);
+    let proxy_sk = ed25519_from_seed(&[2; 32]);
+    let sender_pk = hex::encode(sender_sk.verifying_key().as_bytes());
+    let mut expected_tx = bitcoin::blockdata::constants::genesis_block(bitcoin::Network::Regtest)
+        .txdata
+        .remove(0);
+    expected_tx.input[0].witness.push([1]);
+    let expected_txid = expected_tx.compute_txid().to_string();
+    let mut stripped_tx = expected_tx.clone();
+    stripped_tx.input[0].witness.clear();
+    assert_eq!(stripped_tx.compute_txid(), expected_tx.compute_txid());
+    let mut other_tx = expected_tx.clone();
+    other_tx.output[0].value = bitcoin::Amount::ZERO;
+    assert_ne!(other_tx.compute_txid(), expected_tx.compute_txid());
+    let encrypt = |bytes: &[u8], key: &ed25519_dalek::SigningKey| {
+        let sym_key = derive_shared(key, &recipient_sk.verifying_key())
+            .unwrap()
+            .sym_key;
+        let hash = sha256_digest(bytes);
+        (
+            general_purpose::STANDARD.encode(encrypt_blob(bytes, &sym_key, &hash).unwrap()),
+            hex::encode(hash),
+        )
+    };
+    let (valid_blob, valid_hash) =
+        encrypt(&bitcoin::consensus::serialize(&expected_tx), &sender_sk);
+    let (invalid_tx, invalid_hash) = encrypt(b"not a transaction", &sender_sk);
+    let (wrong_tx, wrong_hash) = encrypt(&bitcoin::consensus::serialize(&other_tx), &sender_sk);
+    let (forged_tx, forged_hash) = encrypt(&bitcoin::consensus::serialize(&stripped_tx), &proxy_sk);
+    let cases = [
+        (
+            s!("invalid base64"),
+            s!("!"),
+            valid_hash.clone(),
+            sender_pk.clone(),
+        ),
+        (
+            s!("invalid ciphertext"),
+            general_purpose::STANDARD.encode([0; 32]),
+            valid_hash.clone(),
+            sender_pk.clone(),
+        ),
+        (
+            s!("invalid hash"),
+            valid_blob.clone(),
+            s!("invalid"),
+            sender_pk.clone(),
+        ),
+        (
+            s!("invalid transaction"),
+            invalid_tx,
+            invalid_hash,
+            sender_pk.clone(),
+        ),
+        (
+            s!("wrong transaction"),
+            wrong_tx,
+            wrong_hash,
+            sender_pk.clone(),
+        ),
+        (
+            s!("proxy key and stripped witnesses"),
+            forged_tx,
+            forged_hash,
+            hex::encode(proxy_sk.verifying_key().as_bytes()),
+        ),
+    ];
+    MOCK_RETENTION_GRACE.replace(Some(3600));
+    MOCK_MIN_RETENTION_GRACE.replace(Some(0));
+    let signed_tx_path = party.wallet.get_received_signed_tx_path(&transfer);
+    create_dir_synced(signed_tx_path.parent().unwrap()).unwrap();
+    if !check_ack {
+        for (case, signed_tx, signed_tx_hash, _) in &cases {
+            for has_deadline in [false, true] {
+                MOCK_BROADCAST_FAILURES.replace(1);
+                let released = party
+                    .wallet
+                    .broadcast_received_tx(
+                        &transfer,
+                        &expected_txid,
+                        signed_tx,
+                        signed_tx_hash,
+                        &sender_pk,
+                        &recipient_seed,
+                        has_deadline,
+                    )
+                    .unwrap();
+                assert!(!released, "{case}");
+                assert!(!signed_tx_path.exists(), "{case}");
+                assert_eq!(MOCK_BROADCAST_FAILURES.take(), 1, "{case}");
+            }
+        }
+        for (seed, sender_key) in [
+            (&[][..], sender_pk.as_str()),
+            (&recipient_seed[..], "invalid"),
+        ] {
+            let result = party.wallet.broadcast_received_tx(
+                &transfer,
+                &expected_txid,
+                &valid_blob,
+                &valid_hash,
+                sender_key,
+                seed,
+                true,
+            );
+            assert!(matches!(result, Err(Error::Internal { .. })));
+            assert!(!signed_tx_path.exists());
+        }
+        // A valid release still propagates filesystem failures before trying to broadcast.
+        fs::create_dir(&signed_tx_path).unwrap();
+        MOCK_BROADCAST_FAILURES.replace(1);
+        let result = party.wallet.broadcast_received_tx(
+            &transfer,
+            &expected_txid,
+            &valid_blob,
+            &valid_hash,
+            &sender_pk,
+            &recipient_seed,
+            true,
+        );
+        assert!(matches!(result, Err(Error::IO { .. })));
+        assert_eq!(MOCK_BROADCAST_FAILURES.take(), 1);
+        fs::remove_dir(&signed_tx_path).unwrap();
+
+        // A valid release is saved even if the first broadcast fails with a deadline.
+        MOCK_BROADCAST_FAILURES.replace(1);
+        assert!(
+            party
+                .wallet
+                .broadcast_received_tx(
+                    &transfer,
+                    &expected_txid,
+                    &valid_blob,
+                    &valid_hash,
+                    &sender_pk,
+                    &recipient_seed,
+                    true,
+                )
+                .unwrap()
+        );
+        assert_eq!(MOCK_BROADCAST_FAILURES.take(), 0);
+        assert_eq!(
+            fs::read(&signed_tx_path).unwrap(),
+            bitcoin::consensus::serialize(&expected_tx)
+        );
+        fs::remove_file(&signed_tx_path).unwrap();
+        return;
+    }
+
+    let txn = party.wallet.database().begin_transaction().unwrap();
+    let mut updated_batch_transfer: DbBatchTransferActMod = batch_transfer.into();
+    updated_batch_transfer.txid = ActiveValue::Set(Some(expected_txid.clone()));
+    batch_transfer = txn
+        .update_batch_transfer(&mut updated_batch_transfer)
+        .unwrap();
+    let mut server = mockito::Server::new();
+    let data = ProxyReceiveData {
+        proxy_url: server.url(),
+        transfer_id: s!("test-transfer"),
+        sender_proxy: format!("{}/json-rpc", server.url()),
+        sender_pubkey: sender_pk.clone(),
+        consignment_hash: hex::encode([0; 32]),
+        recipient_encryption: Encryption::Required,
+        batch: false,
+    };
+    party
+        .wallet
+        .record_received_consignment(&txn, &transfer, &data)
+        .unwrap();
+    let transfer = txn
+        .iter_transfers()
+        .unwrap()
+        .into_iter()
+        .find(|t| t.idx == transfer.idx)
+        .unwrap();
+    for has_deadline in [false, true] {
+        for (case, signed_tx, signed_tx_hash, response_key) in &cases {
+            let mock = server
+                .mock("POST", "/json-rpc")
+                .with_body(
+                    serde_json::json!({
+                        "jsonrpc": "2.0", "id": null,
+                        "result": {
+                            "result": true,
+                            "sender_pk": response_key,
+                            "signed_tx": signed_tx,
+                            "signed_tx_hash": signed_tx_hash,
+                            "expires_at": has_deadline.then(|| receive_data.expiration_timestamp.to_string()),
+                        }
+                    })
+                    .to_string(),
+                )
+                .expect(3)
+                .create();
+            let mut updated_batch_transfer = batch_transfer.clone().into();
+            MOCK_BROADCAST_FAILURES.replace(1);
+            let acked = party
+                .wallet
+                .ack_consignment(
+                    &txn,
+                    &batch_transfer,
+                    &transfer,
+                    &mut updated_batch_transfer,
+                    &ReceiveMode::Proxy(data.clone()),
+                    &recipient_seed,
+                    None,
+                    false,
+                )
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                acked.txid.as_deref(),
+                Some(expected_txid.as_str()),
+                "{case}"
+            );
+            assert_eq!(acked.broadcast_deadline.is_some(), has_deadline, "{case}");
+            assert_eq!(acked.status, TransferStatus::WaitingBroadcast, "{case}");
+            assert_eq!(MOCK_BROADCAST_FAILURES.take(), 1, "{case}");
+            assert!(!signed_tx_path.exists(), "{case}");
+            let db_data = txn.get_db_data(false).unwrap();
+            MOCK_BROADCAST_FAILURES.replace(1);
+            assert!(
+                party
+                    .wallet
+                    .wait_broadcast(&txn, &acked, &db_data)
+                    .unwrap()
+                    .is_none(),
+                "{case}"
+            );
+            assert_eq!(MOCK_BROADCAST_FAILURES.take(), 1, "{case}");
+            assert!(!signed_tx_path.exists(), "{case}");
+
+            // A donation must try its own signed TX after rejecting any of the releases above.
+            MOCK_BROADCAST_FAILURES.replace(1);
+            let err = party
+                .wallet
+                .ack_consignment(
+                    &txn,
+                    &batch_transfer,
+                    &transfer,
+                    &mut updated_batch_transfer,
+                    &ReceiveMode::Proxy(data.clone()),
+                    &recipient_seed,
+                    Some(expected_tx.clone()),
+                    false,
+                )
+                .unwrap_err();
+            assert!(
+                matches!(err, Error::FailedBroadcast { .. }),
+                "{case}: {err}"
+            );
+            assert_eq!(MOCK_BROADCAST_FAILURES.take(), 0, "{case}");
+            assert!(!signed_tx_path.exists(), "{case}");
+            mock.assert();
+            mock.remove();
+        }
+    }
+
+    txn.commit().unwrap();
+}
+
+#[cfg(feature = "electrum")]
+#[test]
+#[parallel]
+fn invalid_released_tx() {
+    invalid_released_tx_impl(false);
+}
+
+#[cfg(feature = "electrum")]
+#[test]
+#[parallel]
+fn invalid_released_tx_ack() {
+    invalid_released_tx_impl(true);
+}
+
+/// A sender proxy releasing a TX other than the one the recipient accepted doesn't get it saved or
+/// broadcast: the recipient, having ACKed, keeps waiting for the expected TX and settles the
+/// transfer once the sender broadcasts it.
+#[cfg(feature = "electrum")]
+#[test]
+#[parallel]
+fn hostile_sender_proxy_released_tx() {
+    initialize();
+
+    let amount: u64 = 66;
+
+    let mut party = get_funded_party!();
+    let mut rcv_party = get_funded_party!();
+
+    let asset = party.issue_asset_nia(None);
+
+    let receive_data = rcv_party.blind_receive();
+
+    // the sender proxy releases a valid TX, encrypted with the real sender's operation key and
+    // matching the hash it comes with, but not the one the consignment is anchored to
+    let other_tx = bitcoin::blockdata::constants::genesis_block(bitcoin::Network::Regtest)
+        .txdata
+        .remove(0);
+    let sender_seed = Arc::new(std::sync::OnceLock::new());
+    let (_server, _mock, sender_endpoint) = released_tx_proxy(
+        bitcoin::consensus::serialize(&other_tx),
+        &receive_data.public_key,
+        sender_seed.clone(),
+    );
+
+    let recipient_map = HashMap::from([(
+        asset.asset_id.clone(),
+        vec![Recipient {
+            assignment: Assignment::Fungible(amount),
+            recipient_id: receive_data.recipient_id.clone(),
+            public_key: Some(receive_data.public_key.clone()),
+            expiration_timestamp: Some(receive_data.expiration_timestamp),
+            encryption: Encryption::Optional,
+            witness_data: None,
+            transport_endpoints: TRANSPORT_ENDPOINTS.clone(),
+        }],
+    )]);
+    let txid = party
+        .wallet
+        .send(
+            party.online,
+            recipient_map,
+            false,
+            FEE_RATE,
+            MIN_CONFIRMATIONS,
+            default_send_expiration(),
+            Some(sender_endpoint),
+        )
+        .unwrap()
+        .txid;
+    assert!(!txid.is_empty());
+    assert_ne!(txid, other_tx.compute_txid().to_string());
+    let (_, _, sender_batch_transfer) = party.get_test_transfer_sender(&txid);
+    let operation_seed = sender_batch_transfer.operation_secret_key.unwrap();
+    sender_seed.set(operation_seed.try_into().unwrap()).unwrap();
+
+    // the recipient decrypts the released TX but rejects its txid: nothing is saved or broadcast,
+    // and the receive waits for the broadcast of the expected TX
+    MOCK_BROADCAST_FAILURES.replace(1);
+    let refresh_res = rcv_party.refresh_result(None, &[]).unwrap();
+    assert_eq!(MOCK_BROADCAST_FAILURES.take(), 1);
+    let refreshed = &refresh_res[&receive_data.batch_transfer_idx];
+    assert!(refreshed.failure.is_none(), "{:?}", refreshed.failure);
+    assert_eq!(
+        refreshed.updated_status,
+        Some(TransferStatus::WaitingBroadcast)
+    );
+    let batch_transfer = rcv_party.db_batch_transfer(receive_data.batch_transfer_idx);
+    assert_eq!(batch_transfer.txid, Some(txid.clone()));
+    let consignment_path = rcv_party.wallet.get_receive_consignment_path(
+        &rcv_party.get_test_transfer_recipient(&receive_data.recipient_id),
+    );
+    assert!(consignment_path.exists());
+    let signed_tx_path = consignment_path.with_file_name("rcv_signed.tx");
+    assert!(!signed_tx_path.exists());
+
+    // the TX released again on later refreshes is ignored as well
+    let refresh_res = rcv_party.refresh_result(None, &[]).unwrap();
+    let refreshed = &refresh_res[&receive_data.batch_transfer_idx];
+    assert!(refreshed.failure.is_none(), "{:?}", refreshed.failure);
+    assert!(refreshed.updated_status.is_none());
+    assert!(!signed_tx_path.exists());
+
+    // the sender broadcasts the expected TX and the transfer settles; no blocks until the receive
+    // has been checked in status WaitingConfirmations
+    let guard = stop_mining();
+    party.wait_for_refresh(Some(&asset.asset_id));
+    rcv_party.wait_for_refresh(None);
+    assert!(rcv_party.check_test_transfer_status_recipient(
+        &receive_data.recipient_id,
+        TransferStatus::WaitingConfirmations
+    ));
+    drop(guard);
+    mine(false);
+    rcv_party.wait_for_refresh(None);
+    party.wait_for_refresh(Some(&asset.asset_id));
+    assert!(
+        rcv_party.check_test_transfer_status_recipient(
+            &receive_data.recipient_id,
+            TransferStatus::Settled
+        )
+    );
+    assert!(party.check_test_transfer_status_sender(&txid, TransferStatus::Settled));
+}
+
 /// A recipient that ACKed a transfer whose sender proxy returned a hostile operation expiration
 /// saves no broadcast deadline for it (see `hostile_sender_proxy_expiration`), so it keeps polling
 /// the sender proxy and fails the transfer once the proxy reports the operation expired, as the
