@@ -1188,34 +1188,15 @@ fn fail_schema_script() {
         known_transitions: NonEmptyVec::with(KnownTransition::new(opid, transition)),
     };
 
-    // commit to it as the wallet building the operation does: the PSBT carries the MPC
-    // commitment of the bundle in its OP_RETURN output, the fascia the witness transaction and
-    // the MPC proof
-    let mut source = MultiSource::with_static_entropy(details.entropy);
-    source.messages = MediumOrdMap::from_checked(BTreeMap::from([(
-        ProtocolId::from(*contract_id),
-        Message::from(bundle.bundle_id()),
-    )]));
-    let merkle_tree = MerkleTree::try_commit(&source).unwrap();
-    let mut psbt = Psbt::from_str(&res.psbt).unwrap();
-    let opret_output = psbt
-        .unsigned_tx
-        .output
-        .iter_mut()
-        .find(|o| o.script_pubkey.is_op_return())
-        .unwrap();
-    opret_output.script_pubkey = ScriptBuf::new_op_return(merkle_tree.commit_id().to_byte_array());
-    let mut seal_witness = fascia.seal_witness().clone();
-    seal_witness.tx = psbt.unsigned_tx.clone();
-    seal_witness.mpc_merkle_block = MerkleBlock::from(&merkle_tree);
-    let unbalanced_fascia = Fascia::new(
-        seal_witness,
-        Confined::from_checked(BTreeMap::from([(*contract_id, bundle)])),
+    // commit to it as the wallet building the operation does
+    let (unbalanced_psbt, unbalanced_file) = commit_to_bundles(
+        &Psbt::from_str(&res.psbt).unwrap(),
+        &fascia,
+        details.entropy,
+        BTreeMap::from([(*contract_id, bundle)]),
     );
-    let unbalanced_file = tempfile::NamedTempFile::with_prefix("inspect_fascia::").unwrap();
-    write_fascia(unbalanced_file.path(), &unbalanced_fascia).unwrap();
     let unbalanced_path = unbalanced_file.path().to_string_lossy().to_string();
-    let unbalanced_psbt = psbt.to_string();
+    let unbalanced_psbt = unbalanced_psbt.to_string();
 
     // without a wallet the transfer is inspected, also given the schema of the asset, as only
     // its structure can be checked: the PSBT commits to it and it reports one more in output
