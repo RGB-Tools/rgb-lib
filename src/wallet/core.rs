@@ -595,6 +595,9 @@ pub(crate) fn lock_wallet_dir_for_restore(
     }
 }
 
+// serializes the panic hook replacements of `setup_new_wallet`
+static PANIC_HOOK_LOCK: Mutex<()> = Mutex::new(());
+
 pub(crate) fn setup_new_wallet(
     wallet_data: &WalletData,
     wallet_dir: &Path,
@@ -608,6 +611,9 @@ pub(crate) fn setup_new_wallet(
     let (logger, logger_guard) = setup_logger(wallet_dir, None)?;
     info!(logger.clone(), "New wallet in '{:?}'", wallet_dir);
     let panic_logger = logger.clone();
+    // taking and setting the hook isn't atomic: hold the lock, so that wallets set up at the same
+    // time on different threads don't take the same previous hook, losing one of the new ones
+    let _hook_lock = PANIC_HOOK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let prev_hook = panic::take_hook();
     panic::set_hook(Box::new(move |info| {
         error!(panic_logger.clone(), "PANIC: {:?}", info);
