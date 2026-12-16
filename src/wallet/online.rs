@@ -1166,7 +1166,9 @@ pub trait WalletOnline: WalletOffline {
         // be failed after spending one of the TX inputs (v1.0-changes-spec.md 6.1), which is not
         // supported, or once one of them has been spent by another confirmed transaction, which the
         // refresh above detects. A send cancelled when it was ended (see `is_send_cancelled`) is an
-        // exception: its signed TX was revoked before any recipient could obtain it
+        // exception: its signed TX was revoked before any recipient could obtain it. Only a send
+        // cancelled by an earlier version of the wallet can be waiting for the counterparty, as a
+        // send is no longer ended again once saved as such
         if !batch_transfer.incoming
             && batch_transfer.status == TransferStatus::WaitingCounterparty
             && !send_cancelled
@@ -4896,7 +4898,9 @@ pub trait WalletOnline: WalletOffline {
 
         // a send cancelled when it was ended (see `is_send_cancelled`) is not broadcast, as the
         // caller was told it can no longer complete: no recipient could obtain its signed TX, so
-        // it's left to be failed, unless the TX is found on-chain
+        // it's left to be failed, unless the TX is found on-chain. Only a send cancelled by an
+        // earlier version of the wallet gets here, as a send is no longer ended again once saved
+        // as waiting for the counterparty
         if self.is_send_cancelled(batch_transfer) {
             debug!(
                 self.logger(),
@@ -8081,23 +8085,15 @@ pub trait WalletOnline: WalletOffline {
     }
 
     fn send_end_impl(&mut self, txn: &DbTxn, signed_psbt: &Psbt) -> Result<OperationResult, Error> {
-        // a send ended again (e.g. retried after a crash) is completed only while it's still in
-        // progress: one that has failed (which revoked its signed TX on the sender proxy) or
-        // progressed must not be brought back to waiting for the counterparty. This is checked
-        // before reading the transfer data, which doesn't parse for a send from before the proxy
-        // protocol update (failed by the upgrade)
+        // a send ended again (e.g. retried after a crash) is completed only while it's still
+        // initiated: one that has failed (which revoked its signed TX on the sender proxy) must
+        // not be brought back to waiting for the counterparty, and one that has been ended has
+        // nothing left to do. The proxies refuse a consignment other than the one already
+        // registered and posted, while a post error would have the signed TX of a send that can
+        // still complete revoked. This is checked before reading the transfer data, which
+        // doesn't parse for a send from before the proxy protocol update (failed by the upgrade)
+        self.check_end_initiated(txn, signed_psbt)?;
         let txid = signed_psbt.unsigned_tx.compute_txid().to_string();
-        if let Some(existing) = txn
-            .get_batch_transfers_by_txid(&txid)?
-            .into_iter()
-            .find(|batch_transfer| !batch_transfer.incoming)
-            && !matches!(
-                existing.status,
-                TransferStatus::Initiated | TransferStatus::WaitingCounterparty
-            )
-        {
-            return Err(Error::CannotEndTransfer { txid });
-        }
 
         let (_, transfer_dir, mut info_contents, mut fascia) =
             self.get_transfer_end_data(signed_psbt)?;
@@ -8303,7 +8299,8 @@ pub trait WalletOnline: WalletOffline {
             // whether a recipient may have its consignment. An earlier attempt to end the send
             // may have posted it (e.g. the wallet crashed before saving the operation), which is
             // not considered for a wallet sharing its operations, as such an operation is
-            // registered by whichever wallet ends it first and ended again until that succeeds
+            // registered by whichever wallet ends it first and ended again until an attempt
+            // saves it: all its posts succeed, or one of them may have reached a recipient
             let mut maybe_delivered = registered_earlier && !self.shares_operations();
             let mut post_all = || -> Result<(), Error> {
                 let mut medias = None;

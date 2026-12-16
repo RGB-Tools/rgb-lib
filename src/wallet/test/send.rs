@@ -5391,9 +5391,10 @@ fn send_to_oneself_crash() {
     }
 }
 
-/// A send ended again (e.g. retried after a crash) is completed only while it's still in progress:
-/// one that has failed (which revoked its signed TX on the sender proxy) or already progressed must
-/// not be brought back to waiting for the counterparty nor have its status changed.
+/// A send ended again (e.g. retried after a crash) is completed only while it's still initiated:
+/// one that has been ended (waiting for the counterparty or already progressed) or has failed
+/// (which revoked its signed TX on the sender proxy) must not be ended again nor have its status
+/// changed.
 #[cfg(feature = "electrum")]
 #[test]
 #[parallel]
@@ -5438,7 +5439,7 @@ fn send_end_after_fail_or_end() {
         party.wallet.sign_psbt(res.psbt, None).unwrap()
     };
 
-    // a failed send, whose signed TX has been revoked on the sender proxy, is not ended again
+    // an ended send (waiting for the counterparty) is not ended again
     let signed_psbt = begin(&mut party, &mut rcv_party, false);
     let res = party
         .wallet
@@ -5447,6 +5448,13 @@ fn send_end_after_fail_or_end() {
     assert!(
         party.check_test_transfer_status_sender(&res.txid, TransferStatus::WaitingCounterparty)
     );
+    let result = party.wallet.send_end(party.online, signed_psbt.clone());
+    assert_matches!(result, Err(Error::CannotEndTransfer { txid }) if txid == res.txid);
+    assert!(
+        party.check_test_transfer_status_sender(&res.txid, TransferStatus::WaitingCounterparty)
+    );
+
+    // a failed send, whose signed TX has been revoked on the sender proxy, is not ended again
     assert!(party.fail_transfers_single(res.batch_transfer_idx));
     assert!(party.check_test_transfer_status_sender(&res.txid, TransferStatus::Failed));
     let result = party.wallet.send_end(party.online, signed_psbt);
@@ -14860,13 +14868,14 @@ fn send_post_error_revoked_fail_after_ack() {
     );
 }
 
-/// A send saved as waiting for the counterparty, as a recipient may have its consignment, and then
-/// cancelled when ended again (its signed TX revoked on the sender proxy after another post error)
-/// is not broadcast once the recipient ACKs and can be failed, to spend its inputs again.
+/// A send saved as waiting for the counterparty, as a recipient may have its consignment, is not
+/// ended again: a post error at a later attempt to end it would have the sender proxy revoke the
+/// signed TX of a send that can still complete. The recipient then ACKs, obtains the signed TX and
+/// broadcasts it.
 #[cfg(feature = "electrum")]
 #[test]
 #[parallel]
-fn send_post_error_revoked_on_retry_fail_after_ack() {
+fn send_post_error_saved_not_ended_again() {
     initialize();
 
     let amount: u64 = 66;
@@ -14874,7 +14883,6 @@ fn send_post_error_revoked_on_retry_fail_after_ack() {
     let mut party = get_funded_party!();
     let mut rcv_party = get_funded_party!();
     let asset = party.issue_asset_nia(None);
-    let issue_outpoint = send_post_error_issue_outpoint(&mut party, &asset.asset_id);
 
     // the recipient proxy stores the consignment, then answers the post with an error, while the
     // sender proxy fails to revoke the signed TX at first
@@ -14899,48 +14907,39 @@ fn send_post_error_revoked_on_retry_fail_after_ack() {
         .send_end(party.online, signed_psbt.clone())
         .unwrap();
     assert!(party.check_test_transfer_status_sender(&txid, TransferStatus::WaitingCounterparty));
-    let (_, _, batch_transfer) = party.get_test_transfer_sender(&txid);
 
-    // ending the send again, the post fails again and the sender proxy revokes the signed TX: the
-    // send is cancelled, while staying saved
+    // the send is not ended again, so the signed TX is not revoked, even if the sender proxy would
+    // now revoke it
     clean_failing.store(false, Ordering::Relaxed);
-    let result = party.wallet.send_end(party.online, signed_psbt.clone());
-    assert_matches!(result, Err(Error::NoValidTransportEndpoint));
-    let result = party.wallet.send_end(party.online, signed_psbt.clone());
-    assert_matches!(result, Err(Error::SendCancelled));
+    let result = party.wallet.send_end(party.online, signed_psbt);
+    assert_matches!(result, Err(Error::CannotEndTransfer { txid: t }) if t == txid);
     assert!(party.check_test_transfer_status_sender(&txid, TransferStatus::WaitingCounterparty));
 
-    // the recipient gets the consignment and ACKs, but can't obtain the signed TX
+    // the recipient gets the consignment, ACKs, obtains the TX and broadcasts it
     rcv_party.wait_for_refresh(None);
     assert!(rcv_party.check_test_transfer_status_recipient(
         &receive_data.recipient_id,
-        TransferStatus::WaitingBroadcast
+        TransferStatus::WaitingConfirmations
     ));
-
-    // the sender doesn't broadcast the TX of the cancelled send
-    party.refresh_result(None, &[]).unwrap();
-    assert!(party.check_test_transfer_status_sender(&txid, TransferStatus::WaitingCounterparty));
-    assert!(send_post_error_is_unspent(&issue_outpoint));
-
-    // the sender fails the send, which every recipient has ACKed
-    assert!(party.fail_transfers_single(batch_transfer.idx));
-    assert!(party.check_test_transfer_status_sender(&txid, TransferStatus::Failed));
-
-    // the inputs are unspent and the sender can spend its whole balance again
-    rcv_party.refresh_result(None, &[]).unwrap();
-    assert!(rcv_party.check_test_transfer_status_recipient(
+    mine(false);
+    rcv_party.wait_for_transfer_status_recipient(
+        None,
         &receive_data.recipient_id,
-        TransferStatus::WaitingBroadcast
-    ));
-    assert!(send_post_error_is_unspent(&issue_outpoint));
+        TransferStatus::Settled,
+    );
+
+    // the sender tracks the transfer and its change
+    party.wait_for_transfer_status_sender(None, &txid, TransferStatus::Settled);
+    let change = AMOUNT - amount;
     assert_eq!(
         party.get_asset_balance(&asset.asset_id),
         Balance {
-            settled: AMOUNT,
-            future: AMOUNT,
-            spendable: AMOUNT,
+            settled: change,
+            future: change,
+            spendable: change,
         }
     );
+    assert_eq!(rcv_party.get_asset_balance(&asset.asset_id).settled, amount);
 }
 
 #[cfg(feature = "electrum")]

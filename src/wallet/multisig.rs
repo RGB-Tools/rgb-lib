@@ -793,12 +793,12 @@ impl OperationHandler for SendRgbHandler {
     ) -> Result<String, Error> {
         match wallet.send_end_impl(txn, combined_psbt) {
             Ok(res) => Ok(res.txid),
-            // the operation has already been executed locally and the transfer has since failed
-            // (as agreed through the hub transfer status) or progressed: there is nothing left to
-            // execute, and the operation must still be marked as processed so the sync can move
-            // past it. The transfer cannot have been failed by this cosigner before the operation
-            // got approved, as multisig begins are dry runs, saving nothing until the approved
-            // operation is executed
+            // the operation has already been executed locally, which saved the transfer, and it
+            // may have since failed (as agreed through the hub transfer status) or progressed:
+            // there is nothing left to execute, and the operation must still be marked as
+            // processed so the sync can move past it. The transfer cannot have been failed by
+            // this cosigner before the operation got approved, as multisig begins are dry runs,
+            // saving nothing until the approved operation is executed
             Err(Error::CannotEndTransfer { txid }) => Ok(txid),
             Err(e) => Err(e),
         }

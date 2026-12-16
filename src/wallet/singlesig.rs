@@ -1378,8 +1378,11 @@ impl Wallet {
     ///
     /// If a consignment cannot be posted, the error telling why is returned and the sender proxy
     /// is asked to revoke the signed transaction. Once that's done the send can no longer
-    /// complete and a new one is needed: any later attempt to end the same send returns
-    /// [`Error::SendCancelled`].
+    /// complete and a new one is needed: a later attempt to end the same send returns
+    /// [`Error::SendCancelled`], unless the send has been failed since.
+    ///
+    /// A send that has already failed (including a cancelled one) or been ended errors with
+    /// [`Error::CannotEndTransfer`].
     ///
     /// Returns a [`OperationResult`].
     pub fn send_end(
