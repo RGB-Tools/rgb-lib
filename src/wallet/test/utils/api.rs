@@ -1427,7 +1427,7 @@ impl<T: OfflineSigParty<W = Wallet>> SinglesigWalletParty for T {
         reject_list_address: Option<String>,
     ) -> Result<AssetBFA, Error> {
         self.wlt_mut().issue_asset_bfa(
-            TICKER.to_string(),
+            Some(TICKER.to_string()),
             NAME.to_string(),
             PRECISION,
             mint_rights,
@@ -1494,7 +1494,7 @@ impl<T: OfflineSigParty<W = Wallet>> SinglesigWalletParty for T {
             vec![AMOUNT_INFLATION]
         };
         self.wlt_mut().issue_asset_ifa(
-            TICKER.to_string(),
+            Some(TICKER.to_string()),
             NAME.to_string(),
             PRECISION,
             amounts,

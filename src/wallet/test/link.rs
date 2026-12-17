@@ -164,7 +164,7 @@ fn bfa_success() {
     let asset = party
         .wallet
         .issue_asset_bfa(
-            TICKER.to_string(),
+            Some(TICKER.to_string()),
             NAME.to_string(),
             PRECISION,
             1,
@@ -320,7 +320,7 @@ fn fail() {
     // issue an IFA asset with the link right, linked from the contract with the given ID
     let issue_linked_from = |party: &mut SinglesigParty, linked_from: &str| {
         party.wallet.issue_asset_ifa(
-            TICKER.to_string(),
+            Some(TICKER.to_string()),
             NAME.to_string(),
             PRECISION,
             vec![AMOUNT],
@@ -352,7 +352,7 @@ fn fail() {
     // a BFA issuance can be linked from a contract too, and checks it the same way
     let issue_bfa_linked_from = |party: &mut SinglesigParty, linked_from: &str| {
         party.wallet.issue_asset_bfa(
-            TICKER.to_string(),
+            Some(TICKER.to_string()),
             NAME.to_string(),
             PRECISION,
             1,
@@ -745,7 +745,7 @@ fn skip_contract_checks() {
     let asset = party
         .wallet
         .issue_asset_ifa(
-            TICKER.to_string(),
+            Some(TICKER.to_string()),
             NAME.to_string(),
             PRECISION,
             vec![AMOUNT],

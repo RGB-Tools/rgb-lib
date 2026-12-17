@@ -102,10 +102,10 @@ amplify_apfloat = { version = "=0.3.1", default-features = false }
 amplify_derive = { version = "=4.0.1", default-features = false }
 amplify_num = { version = "=0.5.4", default-features = false }
 amplify_syn = { version = "=2.0.1", default-features = false }
-rgb-invoicing = { version = "=0.11.2-rc.3", default-features = false }
-rgb-psbt-utils = { version = "=0.11.2-rc.3", optional = true, default-features = false }
-rgb-schemas = { version = "=0.11.2-rc.3", default-features = false }
-rgb-ops = { version = "=0.11.2-rc.3", default-features = false, features = [
+rgb-invoicing = { version = "=0.11.2-rc.4", default-features = false }
+rgb-psbt-utils = { version = "=0.11.2-rc.4", optional = true, default-features = false }
+rgb-schemas = { version = "=0.11.2-rc.4", default-features = false }
+rgb-ops = { version = "=0.11.2-rc.4", default-features = false, features = [
     "fs",
     "serde",
 ] }

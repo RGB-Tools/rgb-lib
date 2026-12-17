@@ -1516,6 +1516,8 @@ impl MultisigWallet {
     /// Issue a new RGB IFA asset with the provided `ticker`, `name`, `precision`, `amounts` and
     /// `inflation_amounts`, post the issuance to the hub and return the asset.
     ///
+    /// The `ticker` is optional and, if provided, can contain any Unicode characters, up to 16.
+    ///
     /// At least 1 amount needs to be provided and the sum of all amounts cannot exceed the maximum
     /// `u64` value.
     ///
@@ -1527,7 +1529,7 @@ impl MultisigWallet {
     pub fn issue_asset_ifa(
         &self,
         online: Online,
-        ticker: String,
+        ticker: Option<String>,
         name: String,
         precision: u8,
         amounts: Vec<u64>,

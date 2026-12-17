@@ -79,7 +79,7 @@ fn saves_nothing() {
     let asset = party
         .wallet
         .issue_asset_ifa(
-            TICKER.to_string(),
+            Some(TICKER.to_string()),
             NAME.to_string(),
             PRECISION,
             vec![AMOUNT],

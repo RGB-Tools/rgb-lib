@@ -893,20 +893,19 @@ fn genesis_info(
                 global(contract_id, genesis, GS_PRECISION)?.ok_or(missing(GS_PRECISION))?;
             (name, None, details, precision)
         }
-        AssetSchema::Nia | AssetSchema::Uda | AssetSchema::Ifa => {
+        AssetSchema::Nia | AssetSchema::Uda => {
             let spec: AssetSpec =
                 global(contract_id, genesis, GS_NOMINAL)?.ok_or(missing(GS_NOMINAL))?;
             let ticker = spec.ticker.to_string();
             (spec.name, Some(ticker), spec.details, spec.precision)
         }
-        AssetSchema::Bfa => {
-            let ticker: UnicodeTicker =
-                global(contract_id, genesis, GS_TICKER)?.ok_or(missing(GS_TICKER))?;
+        AssetSchema::Ifa | AssetSchema::Bfa => {
+            let ticker: Option<UnicodeTicker> = global(contract_id, genesis, GS_TICKER)?;
             let name: Name = global(contract_id, genesis, GS_NAME)?.ok_or(missing(GS_NAME))?;
             let details: Option<Details> = global(contract_id, genesis, GS_DETAILS)?;
             let precision: Precision =
                 global(contract_id, genesis, GS_PRECISION)?.ok_or(missing(GS_PRECISION))?;
-            (name, Some(ticker.to_string()), details, precision)
+            (name, ticker.map(|t| t.to_string()), details, precision)
         }
     };
 

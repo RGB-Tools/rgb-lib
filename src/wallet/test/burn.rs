@@ -355,7 +355,7 @@ fn ifa_success() {
     assert_eq!(ifa_assets.len(), 1);
     let rcv_asset = ifa_assets.last().unwrap();
     assert_eq!(rcv_asset.asset_id, asset.asset_id);
-    assert_eq!(rcv_asset.ticker, TICKER);
+    assert_eq!(rcv_asset.ticker.as_deref(), Some(TICKER));
     assert_eq!(rcv_asset.name, NAME);
     assert_eq!(rcv_asset.precision, PRECISION);
     assert_eq!(

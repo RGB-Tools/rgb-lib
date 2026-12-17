@@ -597,7 +597,7 @@ pub(super) trait MultisigOps: OfflineSigParty {
         let online = self.online();
         self.multisig_mut().issue_asset_ifa(
             online,
-            TICKER.to_string(),
+            Some(TICKER.to_string()),
             NAME.to_string(),
             PRECISION,
             amounts,

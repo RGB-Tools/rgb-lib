@@ -459,7 +459,7 @@ impl From<RgbLibAssetSchema> for AssetSchema {
 #[napi(object, use_nullable = true)]
 pub struct AssetBFA {
     pub asset_id: String,
-    pub ticker: String,
+    pub ticker: Option<String>,
     pub name: String,
     pub details: Option<String>,
     pub precision: BigInt,
@@ -543,7 +543,7 @@ impl From<RgbLibAssetCFA> for AssetCFA {
 #[napi(object, use_nullable = true)]
 pub struct AssetIFA {
     pub asset_id: String,
-    pub ticker: String,
+    pub ticker: Option<String>,
     pub name: String,
     pub details: Option<String>,
     pub precision: BigInt,
@@ -3973,7 +3973,7 @@ impl Wallet {
     pub fn issue_asset_bfa(
         &self,
         env: &Env,
-        ticker: String,
+        ticker: Option<String>,
         name: String,
         precision: BigInt,
         mint_rights: BigInt,
@@ -4042,7 +4042,7 @@ impl Wallet {
     pub fn issue_asset_ifa(
         &self,
         env: &Env,
-        ticker: String,
+        ticker: Option<String>,
         name: String,
         precision: BigInt,
         amounts: Vec<BigInt>,
@@ -5208,7 +5208,7 @@ impl MultisigWallet {
         &self,
         env: &Env,
         online: Online,
-        ticker: String,
+        ticker: Option<String>,
         name: String,
         precision: BigInt,
         amounts: Vec<BigInt>,

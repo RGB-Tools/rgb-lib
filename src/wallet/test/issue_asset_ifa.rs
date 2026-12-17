@@ -32,7 +32,7 @@ fn success() {
 
     // checks
     let balance = party.get_asset_balance(&asset.asset_id);
-    assert_eq!(asset.ticker, TICKER.to_string());
+    assert_eq!(asset.ticker, Some(TICKER.to_string()));
     assert_eq!(asset.name, NAME.to_string());
     assert_eq!(asset.details, None);
     assert_eq!(asset.precision, PRECISION);
@@ -315,6 +315,60 @@ fn reject_list() {
     assert_eq!(metadata.reject_list, expected);
 }
 
+/// The ticker is optional: an IFA asset issued without one reports none, both to the issuer and to
+/// a wallet receiving it.
+#[cfg(feature = "electrum")]
+#[test]
+#[parallel]
+fn no_ticker() {
+    initialize();
+
+    let mut party = get_funded_party!();
+    let mut rcv_party = get_funded_party!();
+
+    let asset = party
+        .wallet
+        .issue_asset_ifa(
+            None,
+            NAME.to_string(),
+            PRECISION,
+            vec![AMOUNT],
+            vec![],
+            None,
+            false,
+            None,
+            false,
+        )
+        .unwrap();
+    assert_eq!(asset.ticker, None);
+    let listed = party
+        .list_assets(&[AssetSchema::Ifa])
+        .ifa
+        .unwrap()
+        .into_iter()
+        .find(|a| a.asset_id == asset.asset_id)
+        .unwrap();
+    assert_eq!(listed.ticker, None);
+    assert_eq!(party.get_asset_metadata(&asset.asset_id).ticker, None);
+
+    send_and_settle(
+        &mut party,
+        &mut rcv_party,
+        &asset.asset_id,
+        Assignment::Fungible(AMOUNT / 2),
+    );
+    let rcv_asset = rcv_party
+        .list_assets(&[AssetSchema::Ifa])
+        .ifa
+        .unwrap()
+        .into_iter()
+        .find(|a| a.asset_id == asset.asset_id)
+        .unwrap();
+    assert_eq!(rcv_asset.ticker, None);
+    assert_eq!(rcv_asset.name, NAME);
+    assert_eq!(rcv_party.get_asset_metadata(&asset.asset_id).ticker, None);
+}
+
 #[cfg(feature = "electrum")]
 #[test]
 #[parallel]
@@ -338,35 +392,7 @@ fn fail() {
 
     // invalid ticker: empty
     let result = party.wallet.issue_asset_ifa(
-        s!(""),
-        NAME.to_string(),
-        PRECISION,
-        vec![AMOUNT],
-        vec![],
-        None,
-        false,
-        None,
-        false,
-    );
-    assert!(matches!(result, Err(Error::InvalidTicker { details: m }) if m == EMPTY_MSG));
-
-    // invalid ticker: too long
-    let result = party.wallet.issue_asset_ifa(
-        s!("ABCDEFGHI"),
-        NAME.to_string(),
-        PRECISION,
-        vec![AMOUNT],
-        vec![],
-        None,
-        false,
-        None,
-        false,
-    );
-    assert!(matches!(result, Err(Error::InvalidTicker { details: m }) if m == IDENT_TOO_LONG_MSG));
-
-    // invalid ticker: lowercase
-    let result = party.wallet.issue_asset_ifa(
-        s!("TiCkEr"),
+        Some(s!("")),
         NAME.to_string(),
         PRECISION,
         vec![AMOUNT],
@@ -377,13 +403,12 @@ fn fail() {
         false,
     );
     assert!(
-        matches!(result, Err(Error::InvalidTicker { details: m }) if m == "ticker needs to be all uppercase")
+        matches!(result, Err(Error::InvalidTicker { details: m }) if m == "ticker must contain at least one character.")
     );
 
-    // invalid ticker: with space
-    let invalid_ticker = "TICKER WITH SPACE";
+    // invalid ticker: too long (length is counted in characters, not bytes)
     let result = party.wallet.issue_asset_ifa(
-        invalid_ticker.to_string(),
+        Some(UNICODE_TICKER.repeat(6)),
         NAME.to_string(),
         PRECISION,
         vec![AMOUNT],
@@ -394,49 +419,12 @@ fn fail() {
         false,
     );
     assert!(
-        matches!(result, Err(Error::InvalidTicker { details: m }) if m == IDENT_NOT_ASCII_MSG
-            .replace("{0}", invalid_ticker).replace("{1}", " ").replace("{2}", "6"))
-    );
-
-    // invalid ticker: unicode characters
-    let invalid_ticker = "TICKERWITH℧NICODE";
-    let result = party.wallet.issue_asset_ifa(
-        invalid_ticker.to_string(),
-        NAME.to_string(),
-        PRECISION,
-        vec![AMOUNT],
-        vec![],
-        None,
-        false,
-        None,
-        false,
-    );
-    assert!(
-        matches!(result, Err(Error::InvalidTicker { details: m }) if m == IDENT_NOT_ASCII_MSG
-            .replace("{0}", invalid_ticker).replace("{1}", "℧").replace("{2}", "10"))
-    );
-
-    // invalid ticker: starting with a number
-    let invalid_ticker = "1TICKER";
-    let result = party.wallet.issue_asset_ifa(
-        invalid_ticker.to_string(),
-        NAME.to_string(),
-        PRECISION,
-        vec![AMOUNT],
-        vec![],
-        None,
-        false,
-        None,
-        false,
-    );
-    assert!(
-        matches!(result, Err(Error::InvalidTicker { details: m }) if m == IDENT_NOT_START_MSG
-            .replace("{0}", invalid_ticker).replace("{1}", "1"))
+        matches!(result, Err(Error::InvalidTicker { details: m }) if m == "ticker has 18 characters, while at most 16 are allowed.")
     );
 
     // invalid name: empty
     let result = party.wallet.issue_asset_ifa(
-        TICKER.to_string(),
+        Some(TICKER.to_string()),
         s!(""),
         PRECISION,
         vec![AMOUNT],
@@ -450,7 +438,7 @@ fn fail() {
 
     // invalid name: too long
     let result = party.wallet.issue_asset_ifa(
-        TICKER.to_string(),
+        Some(TICKER.to_string()),
         ("a").repeat(257),
         PRECISION,
         vec![AMOUNT],
@@ -465,7 +453,7 @@ fn fail() {
     // invalid name: unicode characters
     let invalid_name = "name with ℧nicode characters";
     let result = party.wallet.issue_asset_ifa(
-        TICKER.to_string(),
+        Some(TICKER.to_string()),
         invalid_name.to_string(),
         PRECISION,
         vec![AMOUNT],
@@ -482,7 +470,7 @@ fn fail() {
 
     // invalid precision
     let result = party.wallet.issue_asset_ifa(
-        TICKER.to_string(),
+        Some(TICKER.to_string()),
         NAME.to_string(),
         19,
         vec![AMOUNT],

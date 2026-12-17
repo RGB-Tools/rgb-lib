@@ -337,7 +337,7 @@ fn success() {
     assert_eq!(bfa_assets.len(), 1);
     let rcv_asset = bfa_assets.last().unwrap();
     assert_eq!(rcv_asset.asset_id, asset.asset_id);
-    assert_eq!(rcv_asset.ticker, TICKER);
+    assert_eq!(rcv_asset.ticker.as_deref(), Some(TICKER));
     assert_eq!(rcv_asset.name, NAME);
     assert_eq!(rcv_asset.precision, PRECISION);
     assert_eq!(
@@ -2284,7 +2284,7 @@ fn fail() {
     let asset_wrong_chain = party
         .wlt()
         .issue_asset_bfa(
-            TICKER.to_string(),
+            Some(TICKER.to_string()),
             NAME.to_string(),
             PRECISION,
             2,

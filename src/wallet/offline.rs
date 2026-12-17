@@ -963,7 +963,7 @@ pub trait WalletOffline: WalletBackup {
     fn create_ifa_contract(
         &self,
         txn: &DbTxn,
-        ticker: String,
+        ticker: Option<String>,
         name: String,
         precision: u8,
         amounts: Vec<u64>,
@@ -1018,27 +1018,37 @@ pub trait WalletOffline: WalletBackup {
         #[cfg(test)]
         let details = mock_contract_details(self);
         #[cfg(not(test))]
-        let details = None;
-        let spec = AssetSpec {
-            ticker: self.check_ticker(ticker.clone())?,
-            name: self.check_name(name.clone())?,
-            details,
-            precision: self.check_precision(precision)?,
-        };
+        let details: Option<Details> = None;
+        let ifa_ticker = ticker
+            .clone()
+            .map(|t| self.check_unicode_ticker(t))
+            .transpose()?;
 
         let mut builder = ContractBuilder::with(
             Identity::default(),
             InflatableFungibleAsset::schema_rules(),
             self.chain_net(),
         )
-        .add_global_state("spec", spec.clone())
-        .expect("invalid spec")
+        .add_global_state("name", self.check_name(name.clone())?)
+        .expect("invalid name")
+        .add_global_state("precision", self.check_precision(precision)?)
+        .expect("invalid precision")
         .add_global_state("terms", terms)
         .expect("invalid terms")
         .add_global_state(RGB_GLOBAL_ISSUED_SUPPLY, Amount::from(settled))
         .expect("invalid issuedSupply")
         .add_global_state("maxSupply", Amount::from(max_supply))
         .expect("invalid maxSupply");
+        if let Some(ifa_ticker) = ifa_ticker {
+            builder = builder
+                .add_global_state("ticker", ifa_ticker)
+                .expect("invalid ticker");
+        }
+        if let Some(details) = &details {
+            builder = builder
+                .add_global_state("details", details.clone())
+                .expect("invalid details");
+        }
         if let Some(reject_list_url) = &reject_list_url {
             builder = builder
                 .add_global_state(
@@ -1113,8 +1123,8 @@ pub trait WalletOffline: WalletBackup {
             name,
             asset_schema: *asset_schema,
             precision,
-            ticker: Some(ticker),
-            details: spec.details().map(|d| d.to_string()),
+            ticker,
+            details: details.map(|d| d.to_string()),
             media: None,
             initial_supply: settled,
             max_supply: Some(max_supply),
@@ -1139,7 +1149,7 @@ pub trait WalletOffline: WalletBackup {
     fn create_bfa_contract(
         &self,
         txn: &DbTxn,
-        ticker: String,
+        ticker: Option<String>,
         name: String,
         precision: u8,
         mint_rights: u8,
@@ -1195,7 +1205,10 @@ pub trait WalletOffline: WalletBackup {
         let details = mock_contract_details(self);
         #[cfg(not(test))]
         let details: Option<Details> = None;
-        let bfa_ticker = self.check_unicode_ticker(ticker.clone())?;
+        let bfa_ticker = ticker
+            .clone()
+            .map(|t| self.check_unicode_ticker(t))
+            .transpose()?;
 
         let bridge_location = BridgeLocation::Evm(EvmContract {
             chain_id,
@@ -1207,8 +1220,6 @@ pub trait WalletOffline: WalletBackup {
             BridgedFungibleAsset::schema_rules(),
             self.chain_net(),
         )
-        .add_global_state("ticker", bfa_ticker)
-        .expect("invalid ticker")
         .add_global_state("name", self.check_name(name.clone())?)
         .expect("invalid name")
         .add_global_state("precision", self.check_precision(precision)?)
@@ -1217,6 +1228,11 @@ pub trait WalletOffline: WalletBackup {
         .expect("invalid terms")
         .add_global_state(RGB_GLOBAL_BRIDGE_LOCATION, bridge_location.clone())
         .expect("invalid bridgeLocation");
+        if let Some(bfa_ticker) = bfa_ticker {
+            builder = builder
+                .add_global_state("ticker", bfa_ticker)
+                .expect("invalid ticker");
+        }
         if let Some(details) = &details {
             builder = builder
                 .add_global_state("details", details.clone())
@@ -1276,7 +1292,7 @@ pub trait WalletOffline: WalletBackup {
             name,
             asset_schema: *asset_schema,
             precision,
-            ticker: Some(ticker),
+            ticker,
             details: details.map(|d| d.to_string()),
             media: None,
             initial_supply: 0,
@@ -2521,11 +2537,10 @@ pub trait WalletOffline: WalletBackup {
             }
             AssetSchema::Ifa => {
                 let contract = stock.contract_wrapper::<InflatableFungibleAsset>(contract_id)?;
-                let spec = contract.spec();
-                let ticker = spec.ticker().to_string();
-                let name = spec.name().to_string();
-                let details = spec.details().map(|d| d.to_string());
-                let precision = spec.precision.into();
+                let ticker = contract.ticker().map(|t| t.to_string());
+                let name = contract.name().to_string();
+                let details = contract.details().map(|d| d.to_string());
+                let precision = contract.precision().into();
                 let initial_supply = contract.total_issued_supply().into();
                 let media = contract
                     .contract_terms()
@@ -2548,7 +2563,7 @@ pub trait WalletOffline: WalletBackup {
                     name,
                     asset_schema,
                     precision,
-                    ticker: Some(ticker),
+                    ticker,
                     details,
                     media,
                     initial_supply,
@@ -2564,7 +2579,7 @@ pub trait WalletOffline: WalletBackup {
             }
             AssetSchema::Bfa => {
                 let contract = stock.contract_wrapper::<BridgedFungibleAsset>(contract_id)?;
-                let ticker = contract.ticker().to_string();
+                let ticker = contract.ticker().map(|t| t.to_string());
                 let name = contract.name().to_string();
                 let details = contract.details().map(|d| d.to_string());
                 let precision = contract.precision().into();
@@ -2580,7 +2595,7 @@ pub trait WalletOffline: WalletBackup {
                     name,
                     asset_schema,
                     precision,
-                    ticker: Some(ticker),
+                    ticker,
                     details,
                     media,
                     initial_supply: 0,

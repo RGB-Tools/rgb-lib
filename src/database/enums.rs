@@ -7,9 +7,9 @@ pub(crate) const SCHEMA_ID_UDA: &str =
 pub(crate) const SCHEMA_ID_CFA: &str =
     "rgb:sch:JgqK5hJX9YBT4osCV7VcW_iLTcA5csUCnLzvaKTTrNY#mars-house-friend";
 pub(crate) const SCHEMA_ID_IFA: &str =
-    "rgb:sch:A2n9kPNWtXUqwQJyXfY8yGHKyEPZgvrNYYYPGhXawOk#graph-salute-retro";
+    "rgb:sch:pzjhMFcEPBzr5KymL8lclUhGUyRiPdKY65~LVaqlPCA#charlie-europe-cliff";
 pub(crate) const SCHEMA_ID_BFA: &str =
-    "rgb:sch:3I0xZVEQnQxYVk7vDnh5uNtQyUfsmThw6dX9n_Gvb5o#mama-swing-album";
+    "rgb:sch:8bXZ1WTxWbsiG6iaHXJppEOlTPV46BWbtyc4mHCOBIk#british-organic-hippie";
 
 /// Implement the traits a type needs to be stored in a JSON column: the conversions from and to a
 /// DB `Value`, the `ValueType` the migrations describe the column with, the read of a column and

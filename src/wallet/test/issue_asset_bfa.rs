@@ -14,7 +14,7 @@ fn success() {
     let asset = party
         .wlt_mut()
         .issue_asset_bfa(
-            UNICODE_TICKER.to_string(),
+            Some(UNICODE_TICKER.to_string()),
             NAME.to_string(),
             PRECISION,
             num_rights,
@@ -34,7 +34,7 @@ fn success() {
     assert!(
         bfa_asset_list
             .into_iter()
-            .any(|a| a.asset_id == asset.asset_id && a.ticker == UNICODE_TICKER)
+            .any(|a| a.asset_id == asset.asset_id && a.ticker.as_deref() == Some(UNICODE_TICKER))
     );
 
     // add a pending operation to an UTXO so spendable balance will be != settled / future
@@ -43,7 +43,7 @@ fn success() {
 
     // checks
     let balance = party.get_asset_balance(&asset.asset_id);
-    assert_eq!(asset.ticker, UNICODE_TICKER.to_string());
+    assert_eq!(asset.ticker, Some(UNICODE_TICKER.to_string()));
     assert_eq!(asset.name, NAME.to_string());
     assert_eq!(asset.details, None);
     assert_eq!(asset.precision, PRECISION);
@@ -169,6 +169,42 @@ fn reject_list() {
     assert_eq!(metadata.reject_list, expected);
 }
 
+/// The ticker is optional: a BFA asset issued without one reports none.
+#[cfg(feature = "electrum")]
+#[test]
+#[parallel]
+fn no_ticker() {
+    initialize();
+
+    let mut party = get_funded_party!();
+
+    let asset = party
+        .wlt_mut()
+        .issue_asset_bfa(
+            None,
+            NAME.to_string(),
+            PRECISION,
+            1,
+            ANVIL_CHAIN_ID,
+            FAKE_EVM_ADDRESS.to_string(),
+            None,
+            false,
+            None,
+            false,
+        )
+        .unwrap();
+    assert_eq!(asset.ticker, None);
+    let listed = party
+        .list_assets(&[AssetSchema::Bfa])
+        .bfa
+        .unwrap()
+        .into_iter()
+        .find(|a| a.asset_id == asset.asset_id)
+        .unwrap();
+    assert_eq!(listed.ticker, None);
+    assert_eq!(party.get_asset_metadata(&asset.asset_id).ticker, None);
+}
+
 #[cfg(feature = "electrum")]
 #[test]
 #[parallel]
@@ -179,7 +215,7 @@ fn fail() {
 
     // invalid ticker: empty
     let result = party.wlt().issue_asset_bfa(
-        s!(""),
+        Some(s!("")),
         NAME.to_string(),
         PRECISION,
         1,
@@ -196,7 +232,7 @@ fn fail() {
 
     // invalid ticker: too long (length is counted in characters, not bytes)
     let result = party.wlt().issue_asset_bfa(
-        UNICODE_TICKER.repeat(3),
+        Some(UNICODE_TICKER.repeat(6)),
         NAME.to_string(),
         PRECISION,
         1,
@@ -208,12 +244,12 @@ fn fail() {
         false,
     );
     assert!(
-        matches!(result, Err(Error::InvalidTicker { details: m }) if m == "ticker has 9 characters, while at most 8 are allowed.")
+        matches!(result, Err(Error::InvalidTicker { details: m }) if m == "ticker has 18 characters, while at most 16 are allowed.")
     );
 
     // invalid name: empty
     let result = party.wlt().issue_asset_bfa(
-        TICKER.to_string(),
+        Some(TICKER.to_string()),
         s!(""),
         PRECISION,
         1,
@@ -228,7 +264,7 @@ fn fail() {
 
     // invalid name: too long
     let result = party.wlt().issue_asset_bfa(
-        TICKER.to_string(),
+        Some(TICKER.to_string()),
         ("a").repeat(257),
         PRECISION,
         1,
@@ -244,7 +280,7 @@ fn fail() {
     // invalid name: unicode characters
     let invalid_name = "name with ℧nicode characters";
     let result = party.wlt().issue_asset_bfa(
-        TICKER.to_string(),
+        Some(TICKER.to_string()),
         invalid_name.to_string(),
         PRECISION,
         1,
@@ -262,7 +298,7 @@ fn fail() {
 
     // invalid precision
     let result = party.wlt().issue_asset_bfa(
-        TICKER.to_string(),
+        Some(TICKER.to_string()),
         NAME.to_string(),
         19,
         1,

@@ -1753,7 +1753,7 @@ fn offline() {
 
     let result = wallet.issue_asset_ifa(
         fake_online,
-        "T".into(),
+        Some("T".into()),
         "n".into(),
         0,
         vec![1],

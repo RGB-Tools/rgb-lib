@@ -3288,9 +3288,9 @@ dependencies = [
 
 [[package]]
 name = "rgb-invoicing"
-version = "0.11.2-rc.3"
+version = "0.11.2-rc.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b9caf7238b7f5437d19bcfaaea387ba15832e9dd1b23a198498dedffff983116"
+checksum = "8b6a7d2d8cf583e10cb24e1e3f490c37d64dc591637d0e525e3c3dee61eaca6a"
 dependencies = [
  "amplify",
  "amplify_derive",
@@ -3376,9 +3376,9 @@ dependencies = [
 
 [[package]]
 name = "rgb-ops"
-version = "0.11.2-rc.3"
+version = "0.11.2-rc.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d189cd8b1e316256a9d8763bfb1a648cfb058ffbc23d91993b436c6596125a5d"
+checksum = "8005205ad78b98f3aeea2cb7a91c15a00bc4555b2e07ae6f95e8d376584722e4"
 dependencies = [
  "amplify",
  "amplify_derive",
@@ -3403,9 +3403,9 @@ dependencies = [
 
 [[package]]
 name = "rgb-psbt-utils"
-version = "0.11.2-rc.3"
+version = "0.11.2-rc.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d54b7451ad3b79cfe94cf832ecdd76fa0b1c8637ed892383224b8b4085945cca"
+checksum = "ce0b25f14d25e22f00be5f2bf1f54619aa6a972d7147b03e844c7f6d3a90d502"
 dependencies = [
  "amplify",
  "amplify_derive",
@@ -3420,9 +3420,9 @@ dependencies = [
 
 [[package]]
 name = "rgb-schemas"
-version = "0.11.2-rc.3"
+version = "0.11.2-rc.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6b26d63309a67b593b2b52fc0c2b50ea72a7dd382bdb12eea4bf111cd1f84079"
+checksum = "7def7d13a2dfe3853f7eb29f050742900711c29e2b7c7127722b501f0cab8fb5"
 dependencies = [
  "amplify",
  "rgb-aluvm",

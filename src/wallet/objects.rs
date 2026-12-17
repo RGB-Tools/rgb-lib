@@ -735,8 +735,8 @@ impl AssetCFA {
 pub struct AssetIFA {
     /// ID of the asset
     pub asset_id: String,
-    /// Ticker of the asset
-    pub ticker: String,
+    /// Ticker of the asset, if any
+    pub ticker: Option<String>,
     /// Name of the asset
     pub name: String,
     /// Details of the asset
@@ -802,7 +802,7 @@ impl AssetIFA {
             .unwrap();
         Ok(AssetIFA {
             asset_id: asset.id.clone(),
-            ticker: asset.ticker.clone().unwrap(),
+            ticker: asset.ticker.clone(),
             name: asset.name.clone(),
             details: asset.details.clone(),
             precision: asset.precision,
@@ -824,8 +824,8 @@ impl AssetIFA {
 pub struct AssetBFA {
     /// ID of the asset
     pub asset_id: String,
-    /// Ticker of the asset
-    pub ticker: String,
+    /// Ticker of the asset, if any
+    pub ticker: Option<String>,
     /// Name of the asset
     pub name: String,
     /// Details of the asset
@@ -889,7 +889,7 @@ impl AssetBFA {
             .map_or(0, |s| s.parse::<u64>().unwrap());
         Ok(AssetBFA {
             asset_id: asset.id.clone(),
-            ticker: asset.ticker.clone().unwrap(),
+            ticker: asset.ticker.clone(),
             name: asset.name.clone(),
             details: asset.details.clone(),
             precision: asset.precision,

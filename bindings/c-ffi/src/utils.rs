@@ -661,7 +661,7 @@ pub(crate) fn issue_asset_bfa(
     let reject_list_address = convert_optional_string(reject_list_address);
     let linked_from_contract = convert_optional_string(linked_from_contract);
     let res = wallet.issue_asset_bfa(
-        ptr_to_string(ticker),
+        convert_optional_string(ticker),
         ptr_to_string(name),
         precision,
         mint_rights,
@@ -713,7 +713,7 @@ pub(crate) fn issue_asset_ifa(
     let reject_list_url = convert_optional_string(reject_list_url);
     let linked_from_contract = convert_optional_string(linked_from_contract);
     let res = wallet.issue_asset_ifa(
-        ptr_to_string(ticker),
+        convert_optional_string(ticker),
         ptr_to_string(name),
         precision,
         amounts,
