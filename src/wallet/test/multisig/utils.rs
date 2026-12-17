@@ -23,7 +23,7 @@ pub(super) enum Role {
 }
 
 pub(super) fn create_token(
-    root: &KeyPair,
+    root: &PrivateKey,
     role: Role,
     expiration_date: Option<SystemTime>,
 ) -> String {

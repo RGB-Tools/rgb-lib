@@ -56,16 +56,16 @@ fn run_threshold_one(threshold_colored: u8, threshold_vanilla: u8) {
         .iter()
         .map(|c| c.account_xpub_colored.clone())
         .collect();
-    let root_keypair = KeyPair::new();
+    let root_key = PrivateKey::new();
     let cosigner_tokens: Vec<String> = cosigner_xpubs
         .iter()
-        .map(|xpub| create_token(&root_keypair, Role::Cosigner(xpub.clone()), None))
+        .map(|xpub| create_token(&root_key, Role::Cosigner(xpub.clone()), None))
         .collect();
     write_hub_config(
         &cosigner_xpubs,
         threshold_colored,
         threshold_vanilla,
-        root_keypair.public().to_bytes_hex(),
+        root_key.public().to_bytes_hex(),
         None,
     );
     restart_multisig_hub();
@@ -261,19 +261,19 @@ fn success() {
 
     // biscuit token setup
     // - roots
-    let root_keypair = KeyPair::new();
-    let root_public_key = root_keypair.public();
+    let root_key = PrivateKey::new();
+    let root_public_key = root_key.public();
     // - cosigners
     let mut cosigner_tokens = vec![];
     for cosigner_xpub in &cosigner_xpubs {
         cosigner_tokens.push(create_token(
-            &root_keypair,
+            &root_key,
             Role::Cosigner(cosigner_xpub.clone()),
             None,
         ));
     }
     // - watch-only
-    let wo_token = create_token(&root_keypair, Role::WatchOnly, None);
+    let wo_token = create_token(&root_key, Role::WatchOnly, None);
 
     // hub setup
     write_hub_config(
@@ -1301,19 +1301,19 @@ fn fail() {
 
     // biscuit token setup
     // - roots
-    let root_keypair = KeyPair::new();
-    let root_public_key = root_keypair.public();
+    let root_key = PrivateKey::new();
+    let root_public_key = root_key.public();
     // - cosigners
     let mut cosigner_tokens = vec![];
     for cosigner_xpub in &cosigner_xpubs {
         cosigner_tokens.push(create_token(
-            &root_keypair,
+            &root_key,
             Role::Cosigner(cosigner_xpub.clone()),
             None,
         ));
     }
     // - watch-only
-    let wo_token = create_token(&root_keypair, Role::WatchOnly, None);
+    let wo_token = create_token(&root_key, Role::WatchOnly, None);
 
     // hub setup
     write_hub_config(
@@ -1516,7 +1516,7 @@ fn fail() {
     let mut wlt_badtoken_multisig =
         get_test_ms_wallet(&multisig_wlt_keys, format!("{random_str}_badtoken"));
     let expired_token = create_token(
-        &root_keypair,
+        &root_key,
         Role::Cosigner(cosigner_xpubs[0].clone()),
         Some(SystemTime::now() - Duration::from_secs(1)),
     );
@@ -1531,7 +1531,7 @@ fn fail() {
     // token for cosigner not in hub config
     let wlt_badtoken_keys = generate_keys(bitcoin_network, WitnessVersion::Taproot);
     let invalid_cosigner_token = create_token(
-        &root_keypair,
+        &root_key,
         Role::Cosigner(wlt_badtoken_keys.account_xpub_colored),
         None,
     );
@@ -1539,11 +1539,7 @@ fn fail() {
     assert_matches!(err, Error::MultisigHubService { details: d } if d == "Missing or invalid credentials");
 
     // token with no xpub nor role
-    let invalid_token = biscuit!("")
-        .build(&root_keypair)
-        .unwrap()
-        .to_base64()
-        .unwrap();
+    let invalid_token = biscuit!("").build(&root_key).unwrap().to_base64().unwrap();
     let err = ms_go_online_res(&mut wlt_badtoken_multisig, &invalid_token).unwrap_err();
     assert_matches!(err, Error::MultisigHubService { details: d } if d == "Missing or invalid credentials");
 
@@ -1841,12 +1837,12 @@ fn send_to_oneself() {
         .collect();
 
     // biscuit token setup
-    let root_keypair = KeyPair::new();
-    let root_public_key = root_keypair.public();
+    let root_key = PrivateKey::new();
+    let root_public_key = root_key.public();
     let mut cosigner_tokens = vec![];
     for cosigner_xpub in &cosigner_xpubs {
         cosigner_tokens.push(create_token(
-            &root_keypair,
+            &root_key,
             Role::Cosigner(cosigner_xpub.clone()),
             None,
         ));
@@ -2152,12 +2148,12 @@ fn send_post_error() {
         .collect();
 
     // biscuit token setup
-    let root_keypair = KeyPair::new();
-    let root_public_key = root_keypair.public();
+    let root_key = PrivateKey::new();
+    let root_public_key = root_key.public();
     let mut cosigner_tokens = vec![];
     for cosigner_xpub in &cosigner_xpubs {
         cosigner_tokens.push(create_token(
-            &root_keypair,
+            &root_key,
             Role::Cosigner(cosigner_xpub.clone()),
             None,
         ));
@@ -2350,17 +2346,17 @@ fn mint_refused() {
         .collect();
 
     // biscuit token setup
-    let root_keypair = KeyPair::new();
-    let root_public_key = root_keypair.public();
+    let root_key = PrivateKey::new();
+    let root_public_key = root_key.public();
     let mut cosigner_tokens = vec![];
     for cosigner_xpub in &cosigner_xpubs {
         cosigner_tokens.push(create_token(
-            &root_keypair,
+            &root_key,
             Role::Cosigner(cosigner_xpub.clone()),
             None,
         ));
     }
-    let wo_token = create_token(&root_keypair, Role::WatchOnly, None);
+    let wo_token = create_token(&root_key, Role::WatchOnly, None);
 
     // hub setup
     write_hub_config(

@@ -115,7 +115,7 @@ rgb-strict-encoding = { version = "1.0.7", default-features = false, features = 
 rgb-strict-types = { version = "1.0.7", default-features = false }
 
 [dev-dependencies]
-biscuit-auth = { version = "6.0.0", default-features = false, features = [
+biscuit-auth = { version = "7.0.0", default-features = false, features = [
     "datalog-macro",
 ]}
 confy = { version = "2.0.0", default-features = false, features = [
