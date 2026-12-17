@@ -8,14 +8,15 @@ See each project's documentation for more details.
 
 These are the officially supported languages:
 
-| Language | Tool   | Platform              | Location         |
-| -------- | ------ | --------------------- | ---------------- |
-| C        | c-ffi  | Linux, macOS, Windows | [c-ffi]          |
-| C++      | c-ffi  | Linux, macOS, Windows | [c-ffi]          |
-| Kotlin   | uniffi | android               | [rgb-lib-kotlin] |
-| Node.js  | napi   | Linux, macOS, Windows | [rgb-lib-nodejs] |
-| Python   | uniffi | Linux, macOS, Windows | [rgb-lib-python] |
-| Swift    | uniffi | iOS, macOS            | [rgb-lib-swift]  |
+| Language             | Tool   | Platform                            | Location         |
+| -------------------- | ------ | ----------------------------------- | ---------------- |
+| C                    | c-ffi  | Linux, macOS, Windows               | [c-ffi]          |
+| C++                  | c-ffi  | Linux, macOS, Windows               | [c-ffi]          |
+| JavaScript (Bare)    | napi   | Linux, macOS, Windows, android, iOS | [rgb-lib-bare]   |
+| JavaScript (Node.js) | napi   | Linux, macOS, Windows               | [rgb-lib-nodejs] |
+| Kotlin               | uniffi | android                             | [rgb-lib-kotlin] |
+| Python               | uniffi | Linux, macOS, Windows               | [rgb-lib-python] |
+| Swift                | uniffi | iOS, macOS                          | [rgb-lib-swift]  |
 
 ## Unofficial
 
@@ -29,6 +30,7 @@ These are the unofficially supported languages:
 | Go       | uniffi | Linux, macOS          | [rgb-lib-go]     |
 | C#       | c-ffi  | Linux, macOS, Windows | [rgb-lib-c-sharp]|
 
+[rgb-lib-bare]: https://github.com/RGB-Tools/rgb-lib-bare
 [rgb-lib-go]: https://github.com/Utexo-protocol/rgb-lib-go
 [rgb-lib-kotlin]: https://github.com/RGB-Tools/rgb-lib-kotlin
 [rgb-lib-nodejs]: https://github.com/RGB-Tools/rgb-lib-nodejs
