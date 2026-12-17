@@ -12,12 +12,16 @@ rust-version = "1.98.0"
 crate-type = ["cdylib"]
 
 [dependencies]
-napi = { version = "3", default-features = false, features = [
+# napi and napi-derive are pinned to the last versions that don't register a finalizer for the
+# threadsafe function settling the Promise of an async export: Bare passes the finalizer its data
+# and context swapped (https://github.com/holepunchto/libnapi/issues/13), crashing after the
+# Promise settles
+napi = { version = "=3.10.5", default-features = false, features = [
     "napi9",
     "serde-json",
     "tokio_rt",
 ] }
-napi-derive = { version = "3", default-features = false, features = [
+napi-derive = { version = "=3.5.10", default-features = false, features = [
     "strict",
     "type-def",
 ] }
