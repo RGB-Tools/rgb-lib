@@ -7650,7 +7650,6 @@ pub trait WalletOnline: WalletOffline {
                 stock,
                 &mut rejected,
                 &mut reject_lists,
-                dry_run,
             )? {
                 PrepareTransferPsbtResult::Retry => {
                     // start over from the original transfer info, with the assignments needed
@@ -7675,8 +7674,8 @@ pub trait WalletOnline: WalletOffline {
                         },
                     )]);
                 }
-                PrepareTransferPsbtResult::Success(begin_operation_data) => {
-                    return Ok(*begin_operation_data);
+                PrepareTransferPsbtResult::Success(data) => {
+                    return self.save_transfer_begin(txn, *data, dry_run);
                 }
             }
         }
@@ -7698,7 +7697,6 @@ pub trait WalletOnline: WalletOffline {
         stock: &mut RgbStock<'_>,
         rejected: &mut HashSet<Opout>,
         reject_lists: &mut HashMap<RejectListSource, RejectList>,
-        dry_run: bool,
     ) -> Result<PrepareTransferPsbtResult, Error> {
         // prepare BDK PSBT
         let mut all_inputs: HashSet<BdkOutPoint> = transfer_info_map
@@ -7737,12 +7735,21 @@ pub trait WalletOnline: WalletOffline {
             PrepareRgbPsbtResult::Retry => return Ok(PrepareTransferPsbtResult::Retry),
             PrepareRgbPsbtResult::Success(begin_operation_data) => begin_operation_data,
         };
+        Ok(PrepareTransferPsbtResult::Success(begin_operation_data))
+    }
 
+    /// Save the files needed to end a prepared operation and reserve its inputs.
+    fn save_transfer_begin(
+        &mut self,
+        txn: &DbTxn,
+        mut begin_operation_data: BeginOperationData,
+        dry_run: bool,
+    ) -> Result<BeginOperationData, Error> {
         // a dry run saves nothing, so its PSBT cannot be used to end the operation
-        let mut begin_operation_data = begin_operation_data;
         if !dry_run {
             // save what is needed to end the operation to its transfer directory
-            let txid = psbt
+            let txid = begin_operation_data
+                .psbt
                 .clone()
                 .extract_tx()
                 .map_err(InternalError::from)?
@@ -7778,7 +7785,7 @@ pub trait WalletOnline: WalletOffline {
             begin_operation_data.batch_transfer_idx = Some(batch_transfer_idx);
         }
 
-        Ok(PrepareTransferPsbtResult::Success(begin_operation_data))
+        Ok(begin_operation_data)
     }
 
     fn finalize_transfer_end(
@@ -7968,7 +7975,7 @@ pub trait WalletOnline: WalletOffline {
         let mut transfer_info_map: BTreeMap<String, InfoAssetTransfer> = BTreeMap::new();
         let mut invoices_checked = false;
 
-        Ok(loop {
+        loop {
             // the inputs selected for all the assets, which are spent together, selected for one
             // asset after the other in a stable order (by asset ID), as the selection for an asset
             // depends on the UTXOs selected for the ones before
@@ -8074,14 +8081,13 @@ pub trait WalletOnline: WalletOffline {
                 &mut stock,
                 &mut rejected,
                 &mut reject_lists,
-                dry_run,
             )? {
                 PrepareTransferPsbtResult::Retry => continue,
-                PrepareTransferPsbtResult::Success(begin_operation_data) => {
-                    break *begin_operation_data;
+                PrepareTransferPsbtResult::Success(data) => {
+                    return self.save_transfer_begin(txn, *data, dry_run);
                 }
             }
-        })
+        }
     }
 
     fn send_end_impl(&mut self, txn: &DbTxn, signed_psbt: &Psbt) -> Result<OperationResult, Error> {
