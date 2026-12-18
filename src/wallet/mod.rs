@@ -74,9 +74,9 @@ pub(crate) use objects::{
     AssetInfo, AssetSpend, BeginOperationData, BtcChange, ChangeDestination, ChangeSlots,
     CleanAckOutcome, ConsignmentPayment, ExtraAllocations, FailTransfersOutcome, LocalRecipient,
     LocalRecipientData, LocalWitnessData, MainTransition, OnlineData, PaymentSeal,
-    PendingMintLocks, PrepareRgbPsbtResult, PrepareTransferPsbtResult, ProxyReceiveData,
-    ReceiveMatcher, ReceiveMode, ReceivedConsignmentMeta, RefreshResultTrait, SavedConsignment,
-    SelectedInputs, SentMint, TakenSlots, TryFailBatchTransferOutcome, WatchedWitnessScript,
+    PendingMintLocks, PrepareTransferPsbtResult, ProxyReceiveData, ReceiveMatcher, ReceiveMode,
+    ReceivedConsignmentMeta, RefreshResultTrait, SavedConsignment, SelectedInputs, SentMint,
+    TakenSlots, TryFailBatchTransferOutcome, WatchedWitnessScript,
 };
 pub(crate) use objects::{
     AssetTransferColoringInfo, InfoAssetTransfer, InfoBatchTransfer, IssueData, IssuedAssetDetails,
