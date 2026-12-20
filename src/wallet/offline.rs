@@ -25,6 +25,8 @@ pub(crate) const MAX_ATTACHMENTS: usize = 20;
 pub(crate) const MAX_TRANSPORT_ENDPOINTS: usize = 1;
 
 pub(crate) const TRANSFER_DATA_FILE: &str = "transfer_data.txt";
+/// Signed TX of an outgoing transfer, saved to broadcast it once the transfer is accepted
+pub(crate) const SIGNED_TX_FILE: &str = "signed.tx";
 
 /// The maximum length of a confined collection, given an accessor returning it from a bundle.
 const fn bundle_confinement_max<
@@ -3633,15 +3635,35 @@ pub trait WalletOffline: WalletBackup {
         asset_transfer_dir.as_ref().join(CONSIGNMENT_FILE.as_str())
     }
 
+    /// Whether an attempt to end the send with the given transfer directory has generated its
+    /// consignments, which it may then have handed out: it saves the signed TX right after
+    /// generating them, before anything else.
+    fn send_end_attempted(&self, transfer_dir: &Path) -> bool {
+        transfer_dir.join(SIGNED_TX_FILE).exists()
+    }
+
+    /// Generate the consignments of an operation, one per asset, into its transfer directory.
+    ///
+    /// With `keep_existing` a consignment the transfer directory already has is left as it is.
+    /// This is for an operation whose consignments may have been handed out by an earlier
+    /// attempt to end it (their hash registered on the sender proxy, the consignment posted to a
+    /// recipient proxy), which refuse a different one: a consignment built again can differ, as
+    /// it carries the SPV proofs available when it's built.
     fn gen_consignments(
         &self,
         txn: &DbTxn,
         fascia: &Fascia,
         transfer_info_map: &BTreeMap<String, InfoAssetTransfer>,
         transfer_dir: &PathBuf,
+        keep_existing: bool,
     ) -> Result<(), Error> {
         let mut stock = self.rgb_stock(txn)?;
         for (asset_id, transfer_info) in transfer_info_map {
+            let asset_transfer_dir = self.get_asset_transfer_dir(transfer_dir, asset_id);
+            let consignment_path = self.get_send_consignment_path_impl(&asset_transfer_dir);
+            if keep_existing && consignment_path.exists() {
+                continue;
+            }
             let contract_id = transfer_info.asset_info.contract_id;
             let (consignment, spv_proofs) = stock.transfer_from_fascia(
                 contract_id,
@@ -3652,9 +3674,7 @@ pub trait WalletOffline: WalletBackup {
                 self.spv_resolver(),
             )?;
             stock.store_spv_proofs(spv_proofs)?;
-            let asset_transfer_dir = self.get_asset_transfer_dir(transfer_dir, asset_id);
             create_dir_synced(&asset_transfer_dir)?;
-            let consignment_path = self.get_send_consignment_path_impl(asset_transfer_dir);
             atomic_write_with(&consignment_path, |tmp| Ok(consignment.save_file(tmp)?))?;
         }
         Ok(())

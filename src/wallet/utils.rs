@@ -922,6 +922,11 @@ impl<'txn> RgbStock<'txn> {
     pub(crate) fn witness_spv_proof(&self, witness_id: RgbTxid) -> Result<Option<SpvProof>, Error> {
         self.stock.as_store().witness_spv_proof(witness_id)
     }
+
+    #[cfg(all(test, feature = "electrum"))]
+    pub(crate) fn witness_ord(&self, witness_id: RgbTxid) -> Result<Option<WitnessOrd>, Error> {
+        self.stock.as_store().witness_ord(witness_id)
+    }
 }
 
 #[cfg(test)]

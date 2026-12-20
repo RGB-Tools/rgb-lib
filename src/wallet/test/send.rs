@@ -15531,6 +15531,190 @@ fn send_post_error_unreachable_not_revoked() {
     assert_eq!(rcv_party.get_asset_balance(&asset.asset_id).settled, amount);
 }
 
+// a send ended again keeps the consignment of its first attempt, which the proxies have, even if
+// the one it would build now is different
+#[cfg(feature = "electrum")]
+#[test]
+#[parallel]
+fn send_end_again_same_consignment() {
+    initialize();
+
+    let amount: u64 = 66;
+
+    let mut issuer_party = get_funded_party!();
+    let mut party = get_funded_party!();
+    let mut rcv_party = get_funded_party!();
+    let asset = issuer_party.issue_asset_nia(None);
+
+    // the sender received the asset with a settled transfer, whose witness goes in the
+    // consignments it sends
+    let receive_data = party.blind_receive();
+    let txid_1 = send_to_blind_and_settle(
+        &mut issuer_party,
+        &mut party,
+        &asset.asset_id,
+        &receive_data,
+        Assignment::Fungible(AMOUNT),
+    );
+
+    // the sender doesn't know that witness as mined yet, so the consignment it builds has no
+    // SPV proof for it
+    let witness_id = RgbTxid::from_str(&txid_1).unwrap();
+    let witness_ord = |party: &SinglesigParty| {
+        let txn = party.wallet.database().begin_transaction().unwrap();
+        let stock = party.wallet.rgb_stock(&txn).unwrap();
+        stock.witness_ord(witness_id).unwrap()
+    };
+    party
+        .wallet
+        .upsert_witness(witness_id, WitnessOrd::Tentative)
+        .unwrap();
+    assert_eq!(witness_ord(&party), Some(WitnessOrd::Tentative));
+
+    // a first attempt to end the send "crashes" after registering the operation on the sender
+    // proxy and posting the consignment, leaving it as begun
+    let receive_data = rcv_party.blind_receive();
+    let signed_psbt = send_post_error_begin(
+        &mut party,
+        &asset.asset_id,
+        amount,
+        &receive_data,
+        &PROXY_ENDPOINT,
+        &PROXY_ENDPOINT,
+    );
+    println!("setting MOCK_SEND_END_CRASH");
+    MOCK_SEND_END_CRASH.replace(Some(()));
+    let crashed = party.wallet.send_end(party.online, signed_psbt.clone());
+    assert_matches!(crashed, Err(Error::Internal { .. }));
+    let batch_transfer_idx = send_post_error_initiated(&mut party, &asset.asset_id);
+    let txid = psbt_txid(&signed_psbt);
+    let consignment_path = party
+        .wallet
+        .get_send_consignment_path(&asset.asset_id, &txid);
+    let consignment_path_str = consignment_path.to_string_lossy().to_string();
+    assert!(witness_spv_proof(&consignment_path_str, &txid_1).is_none());
+    let consignment_hash = hash_file(&consignment_path).unwrap();
+
+    // the sender now knows the witness as mined: a consignment built from here on carries its
+    // SPV proof, so it differs from the one of the first attempt
+    let update_res = party
+        .wallet
+        .update_witnesses(party.online, 0, vec![])
+        .unwrap();
+    assert!(update_res.failed.is_empty());
+    assert_matches!(witness_ord(&party), Some(WitnessOrd::Mined(_)));
+
+    // creating the consignments again leaves the one of the first attempt as it is
+    party
+        .wallet
+        .create_consignments(signed_psbt.clone())
+        .unwrap();
+    let consignment_path = party
+        .wallet
+        .get_send_consignment_path(&asset.asset_id, &txid);
+    assert_eq!(hash_file(&consignment_path).unwrap(), consignment_hash);
+
+    // ending the send again completes it with the consignment of the first attempt, the only
+    // one the proxies accept for the operation
+    let res = party.wallet.send_end(party.online, signed_psbt).unwrap();
+    assert_eq!(res.txid, txid);
+    assert_eq!(hash_file(&consignment_path).unwrap(), consignment_hash);
+    assert!(witness_spv_proof(&consignment_path_str, &txid_1).is_none());
+    assert_eq!(res.batch_transfer_idx, batch_transfer_idx);
+    let batch_transfer = party.db_batch_transfer(batch_transfer_idx);
+    assert_eq!(batch_transfer.status, TransferStatus::WaitingCounterparty);
+    let sent_hashes: Vec<Option<String>> = party
+        .db_transfers()
+        .into_iter()
+        .filter(|t| t.recipient_id.as_ref() == Some(&receive_data.recipient_id))
+        .map(|t| t.consignment_hash)
+        .collect();
+    assert_eq!(sent_hashes, vec![Some(consignment_hash)]);
+
+    // both parties settle the transfer
+    rcv_party.wait_for_refresh(None);
+    party.wait_for_refresh(Some(&asset.asset_id));
+    mine(false);
+    rcv_party.wait_for_transfer_status_recipient(
+        None,
+        &receive_data.recipient_id,
+        TransferStatus::Settled,
+    );
+    party.wait_for_transfer_status_sender(None, &txid, TransferStatus::Settled);
+    assert_eq!(rcv_party.get_asset_balance(&asset.asset_id).settled, amount);
+}
+
+// the consignments created before a send is ended are not the ones it's ended with: they are
+// generated again, as the ones of a donation would otherwise lack the signed TX
+#[cfg(feature = "electrum")]
+#[test]
+#[parallel]
+fn send_end_replaces_created_consignments() {
+    initialize();
+
+    let amount: u64 = 66;
+
+    let mut party = get_funded_party!();
+    let mut rcv_party = get_funded_party!();
+    let asset = party.issue_asset_nia(None);
+
+    // a donation whose consignment is created before it's ended, so from the unsigned PSBT
+    let receive_data = rcv_party.blind_receive();
+    let recipient_map =
+        blind_recipient_map(&asset.asset_id, &receive_data, Assignment::Fungible(amount));
+    let begin = party
+        .wallet
+        .send_begin(
+            party.online,
+            recipient_map,
+            true,
+            FEE_RATE,
+            MIN_CONFIRMATIONS,
+            default_send_expiration(),
+            Some(PROXY_ENDPOINT.clone()),
+            false,
+        )
+        .unwrap();
+    let txid = psbt_txid(&begin.psbt);
+    party
+        .wallet
+        .create_consignments(begin.psbt.clone())
+        .unwrap();
+    let witness_signed = |party: &SinglesigParty| {
+        let consignment_path = party
+            .wallet
+            .get_send_consignment_path(&asset.asset_id, &txid);
+        let consignment = RgbTransfer::load_file(&consignment_path).unwrap();
+        let witness_bundle = consignment
+            .bundled_witnesses()
+            .find(|witness_bundle| witness_bundle.witness_id().to_string() == txid)
+            .unwrap();
+        witness_bundle
+            .tx
+            .input
+            .iter()
+            .all(|input| !input.witness.is_empty())
+    };
+    assert!(!witness_signed(&party));
+
+    // ending the send generates the consignment again, with the signed TX
+    let signed_psbt = party.wallet.sign_psbt(begin.psbt, None).unwrap();
+    let res = party.wallet.send_end(party.online, signed_psbt).unwrap();
+    assert_eq!(res.txid, txid);
+    assert!(witness_signed(&party));
+
+    // both parties settle the transfer
+    rcv_party.wait_for_refresh(None);
+    mine(false);
+    rcv_party.wait_for_transfer_status_recipient(
+        None,
+        &receive_data.recipient_id,
+        TransferStatus::Settled,
+    );
+    party.wait_for_transfer_status_sender(None, &txid, TransferStatus::Settled);
+    assert_eq!(rcv_party.get_asset_balance(&asset.asset_id).settled, amount);
+}
+
 #[cfg(feature = "electrum")]
 #[test]
 #[parallel]

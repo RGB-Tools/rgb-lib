@@ -84,6 +84,8 @@ pub(crate) use objects::{
     TransferData, TransferEndData,
 };
 #[cfg(feature = "_online")]
+pub(crate) use offline::SIGNED_TX_FILE;
+#[cfg(feature = "_online")]
 pub(crate) use offline::TRANSFER_DATA_FILE;
 pub(crate) use offline::TRANSFERS_DIR;
 pub(crate) use offline::WalletOffline;

@@ -4,8 +4,6 @@
 
 use super::*;
 
-/// Signed TX of an outgoing transfer, saved to broadcast it once the transfer is accepted
-const SIGNED_TX_FILE: &str = "signed.tx";
 /// Signed PSBT of an outgoing transfer, saved instead of its TX by previous versions
 const SIGNED_PSBT_FILE: &str = "signed.psbt";
 /// Signed TX released to a recipient, saved to broadcast it again until the broadcast deadline
@@ -8140,9 +8138,21 @@ pub trait WalletOnline: WalletOffline {
             fascia.update_witness_tx(tx.clone());
         }
 
-        self.gen_consignments(txn, &fascia, &info_contents.transfers, &transfer_dir)?;
+        // an earlier attempt to end the send may have registered the hash of its consignments on
+        // the sender proxy and posted them, so they are kept. The ones created before any such
+        // attempt (see create_consignments) are generated again: for a donation they lack the
+        // signed TX
+        let keep_consignments = self.send_end_attempted(&transfer_dir);
+        self.gen_consignments(
+            txn,
+            &fascia,
+            &info_contents.transfers,
+            &transfer_dir,
+            keep_consignments,
+        )?;
 
-        // only the TX is needed to broadcast it
+        // only the TX is needed to broadcast it. This also tells that this attempt has generated
+        // the consignments (see send_end_attempted), so it comes before handing them out
         atomic_write(
             &transfer_dir.join(SIGNED_TX_FILE),
             hex::encode(&tx_bytes).as_bytes(),
@@ -8807,7 +8817,7 @@ pub trait WalletOnline: WalletOffline {
             .extract_tx()
             .map_err(InternalError::from)?;
         fascia.update_witness_tx(tx);
-        self.gen_consignments(txn, &fascia, &info_contents.transfers, &transfer_dir)?;
+        self.gen_consignments(txn, &fascia, &info_contents.transfers, &transfer_dir, false)?;
         let consignment_hashes = self.consignment_hashes(&transfer_dir, &info_contents)?;
 
         let batch_transfer_idx = self.finalize_transfer_end(
@@ -9131,7 +9141,7 @@ pub trait WalletOnline: WalletOffline {
         let (_txid, transfer_dir, info_contents, fascia) =
             self.get_transfer_end_data(&begin_operation_data.psbt)?;
 
-        self.gen_consignments(txn, &fascia, &info_contents.transfers, &transfer_dir)?;
+        self.gen_consignments(txn, &fascia, &info_contents.transfers, &transfer_dir, false)?;
 
         // post consignment(s) and optional media(s)
         let mut post_recipients = transfer_info.recipients.clone();

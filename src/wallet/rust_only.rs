@@ -286,6 +286,13 @@ impl Wallet {
     )]
     #[cfg_attr(not(feature = "_online"), doc = "`send_begin` method.")]
     ///
+    /// The consignments created here are built from the unsigned PSBT, so the ones of a donation
+    /// lack the signed transaction. Ending the send with
+    #[cfg_attr(feature = "_online", doc = "[`send_end`](Wallet::send_end)")]
+    #[cfg_attr(not(feature = "_online"), doc = "`send_end`")]
+    /// generates them again. Once an attempt to end the send has generated them they are final,
+    /// as they may have been handed out: this method then leaves them as they are.
+    ///
     /// <div class="warning">This method is meant for special usage and is normally not needed, use
     /// it only if you know what you're doing</div>
     pub fn create_consignments(&self, psbt: String) -> Result<(), Error> {
@@ -294,7 +301,15 @@ impl Wallet {
         let psbt = Psbt::from_str(&psbt)?;
         let (_, transfer_dir, info_contents, fascia) = self.get_transfer_end_data(&psbt)?;
         let txn = self.database().begin_transaction()?;
-        self.gen_consignments(&txn, &fascia, &info_contents.transfers, &transfer_dir)?;
+        // the consignments an attempt to end the send has generated may have been handed out
+        let keep_existing = self.send_end_attempted(&transfer_dir);
+        self.gen_consignments(
+            &txn,
+            &fascia,
+            &info_contents.transfers,
+            &transfer_dir,
+            keep_existing,
+        )?;
         txn.commit()?;
 
         info!(self.logger(), "Create consignments completed");
