@@ -28,8 +28,8 @@ pub struct WalletData {
     /// The max number of RGB allocations allowed per UTXO
     #[serde(deserialize_with = "from_str_or_number_mandatory")]
     pub max_allocations_per_utxo: u32,
-    /// List of schemas the wallet should support (when issuing, sending and receiving). Empty list
-    /// means the wallet should support all the schemas rgb-lib supports.
+    /// List of schemas the wallet should support (when issuing, sending and receiving). The list
+    /// cannot be empty.
     pub supported_schemas: Vec<AssetSchema>,
     /// Whether to allow the wallet to support schemas that are not allowed on mainnet.
     ///
