@@ -435,7 +435,7 @@ fn change_found_by_position() {
     let mut party = get_reusing_party(false, true);
     let colored_script = party.first_script(KeychainKind::External);
 
-    let inputs: HashSet<BdkOutPoint> = party
+    let inputs: Vec<BdkOutPoint> = party
         .db_txos()
         .into_iter()
         .filter(|t| t.exists && !t.spent)
@@ -445,7 +445,7 @@ fn change_found_by_position() {
     let (psbt, btc_change) = party
         .wallet
         .prepare_psbt(
-            inputs,
+            &inputs,
             &witness_recipients,
             FeeRate::from_sat_per_vb_u32(FEE_RATE as u32),
         )

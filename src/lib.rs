@@ -350,6 +350,8 @@ use hmac::{Mac, SimpleHmac};
 use psrgbt::{PSBT_MPC_PREFIX, PSBT_OPRET_PREFIX, PSBT_RGB_PREFIX, PSBT_TAPRET_PREFIX};
 #[cfg(feature = "wallet")]
 use psrgbt::{RgbOutExt, RgbPsbtExt};
+#[cfg(feature = "_online")]
+use rand::seq::SliceRandom;
 #[cfg(feature = "wallet")]
 use rand::{RngExt, TryRng, distr::Alphanumeric, rngs::SysRng};
 #[cfg(feature = "_online")]

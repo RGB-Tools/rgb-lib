@@ -2175,7 +2175,7 @@ pub enum ChangeDestination {
 pub type ExtraAllocations =
     HashMap<String, HashMap<OutPoint, Vec<(Assignment, ChangeDestination)>>>;
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct InfoBatchTransfer {
     /// New Bitcoin output created by this transfer to hold RGB change, if any
     pub btc_change: Option<BtcChange>,
@@ -2223,12 +2223,6 @@ pub struct BeginOperationData {
     pub info_batch_transfer: InfoBatchTransfer,
     pub batch_transfer_idx: Option<i32>,
     pub opid: Option<String>,
-}
-
-#[cfg(feature = "_online")]
-pub enum PrepareRgbPsbtResult {
-    Retry,
-    Success(Box<BeginOperationData>),
 }
 
 #[cfg(feature = "_online")]
