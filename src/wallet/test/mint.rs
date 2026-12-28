@@ -1324,6 +1324,93 @@ fn checked_mint_utxo_allocations_checked() {
     }
 }
 
+// a send that has been failed and deleted must not take the UTXO slot of a checked mint
+#[cfg(feature = "electrum")]
+#[test]
+#[parallel]
+#[serial(evm)]
+fn checked_mint_keeps_slot_from_deleted_send() {
+    initialize();
+
+    let (token_contract, bridge_contract) = deploy_token_and_bridge();
+
+    let mut party = get_funded_party!();
+    let mut rcv_party = get_funded_noutxo_party!();
+    rcv_party.set_max_allocations_per_utxo(1);
+    let bfa_asset = party.issue_asset_bfa(2, bridge_contract.address.clone(), None);
+    let nia_asset = party.issue_asset_nia(Some(&[AMOUNT]));
+
+    // the UTXO to spend is too small to leave bitcoin change: the RGB change needs another UTXO
+    rcv_party.create_utxos(false, Some(1), Some(500), FEE_RATE, None);
+    send_and_settle(
+        &mut party,
+        &mut rcv_party,
+        &nia_asset.asset_id,
+        Assignment::Fungible(100),
+    );
+    rcv_party.create_utxos(false, Some(1), None, FEE_RATE, None);
+
+    // begin a send with its change on the free UTXO, then fail and delete it
+    let send_receive_data = party.blind_receive();
+    let recipient_map = blind_recipient_map(
+        &nia_asset.asset_id,
+        &send_receive_data,
+        Assignment::Fungible(1),
+    );
+    let send = rcv_party.send_begin_result(&recipient_map).unwrap();
+    let signed_send = rcv_party.wallet.sign_psbt(send.psbt, None).unwrap();
+    assert_matches!(
+        rcv_party.blind_receive_result(),
+        Err(Error::InsufficientAllocationSlots)
+    );
+    assert!(rcv_party.fail_transfers_single(send.batch_transfer_idx.unwrap()));
+    assert!(rcv_party.delete_transfers(send.batch_transfer_idx, false));
+
+    // the free UTXO now holds the slot of the mint, which the wallet checks before the lock
+    let receive_data = rcv_party.blind_receive();
+    let recipient = mint_recipient(&receive_data);
+    let mint = party.mint_begin(party.online, &bfa_asset.asset_id, recipient);
+    let mint_txid = Psbt::from_str(&mint.psbt)
+        .unwrap()
+        .unsigned_tx
+        .compute_txid()
+        .to_string();
+    rcv_party.refresh_all();
+    assert_eq!(
+        rcv_party
+            .wallet
+            .get_received_mint(receive_data.recipient_id.clone())
+            .unwrap()
+            .len(),
+        1
+    );
+    lock_mint(&token_contract, &bridge_contract, &mint);
+
+    // end the deleted send: only the mint matters here, not whether this errors
+    let send_end = rcv_party.wallet.send_end(rcv_party.online, signed_send);
+
+    // the mint completes and its recipient gets it
+    evm_mine(EVM_FINALITY_DEPTH);
+    rcv_party.refresh_all();
+    let status = rcv_party.transfer_status_recipient(&receive_data.recipient_id);
+    let signed_mint = party.wallet.sign_psbt(mint.psbt, None).unwrap();
+    party.mint_end(party.online, signed_mint);
+    mine(false);
+    party.wait_for_transfer_status_sender(
+        Some(&bfa_asset.asset_id),
+        &mint_txid,
+        TransferStatus::Settled,
+    );
+    rcv_party.refresh_all();
+    let received = rcv_party
+        .get_asset_balance_result(&bfa_asset.asset_id)
+        .map_or(0, |b| b.settled);
+    assert_eq!(
+        received, AMOUNT,
+        "receive after the lock: {status:?}, end of the deleted send: {send_end:?}"
+    );
+}
+
 #[cfg(feature = "electrum")]
 #[test]
 #[parallel]
