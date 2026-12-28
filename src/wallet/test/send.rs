@@ -5457,9 +5457,14 @@ fn send_end_after_fail_or_end() {
     // a failed send, whose signed TX has been revoked on the sender proxy, is not ended again
     assert!(party.fail_transfers_single(res.batch_transfer_idx));
     assert!(party.check_test_transfer_status_sender(&res.txid, TransferStatus::Failed));
-    let result = party.wallet.send_end(party.online, signed_psbt);
+    let result = party.wallet.send_end(party.online, signed_psbt.clone());
     assert_matches!(result, Err(Error::CannotEndTransfer { txid }) if txid == res.txid);
     assert!(party.check_test_transfer_status_sender(&res.txid, TransferStatus::Failed));
+
+    // a deleted send cannot be ended
+    assert!(party.delete_transfers(Some(res.batch_transfer_idx), false));
+    let result = party.wallet.send_end(party.online, signed_psbt);
+    assert_matches!(result, Err(Error::CannotEndTransfer { txid }) if txid == res.txid);
 
     // an ended donation (which has progressed to waiting for confirmations) is not ended again
     let signed_psbt = begin(&mut party, &mut rcv_party, true);
