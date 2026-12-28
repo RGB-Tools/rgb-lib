@@ -1324,7 +1324,7 @@ fn checked_mint_utxo_allocations_checked() {
     }
 }
 
-// a send that has been failed and deleted must not take the UTXO slot of a checked mint
+// a failed and deleted send must not take the UTXO slot of a checked mint
 #[cfg(feature = "electrum")]
 #[test]
 #[parallel]
@@ -1340,7 +1340,7 @@ fn checked_mint_keeps_slot_from_deleted_send() {
     let bfa_asset = party.issue_asset_bfa(2, bridge_contract.address.clone(), None);
     let nia_asset = party.issue_asset_nia(Some(&[AMOUNT]));
 
-    // the UTXO to spend is too small to leave bitcoin change: the RGB change needs another UTXO
+    // the spent UTXO leaves no bitcoin change, so the RGB change needs another UTXO
     rcv_party.create_utxos(false, Some(1), Some(500), FEE_RATE, None);
     send_and_settle(
         &mut party,
@@ -1350,7 +1350,7 @@ fn checked_mint_keeps_slot_from_deleted_send() {
     );
     rcv_party.create_utxos(false, Some(1), None, FEE_RATE, None);
 
-    // begin a send with its change on the free UTXO, then fail and delete it
+    // the send puts its change on the free UTXO
     let send_receive_data = party.blind_receive();
     let recipient_map = blind_recipient_map(
         &nia_asset.asset_id,
@@ -1366,7 +1366,7 @@ fn checked_mint_keeps_slot_from_deleted_send() {
     assert!(rcv_party.fail_transfers_single(send.batch_transfer_idx.unwrap()));
     assert!(rcv_party.delete_transfers(send.batch_transfer_idx, false));
 
-    // the free UTXO now holds the slot of the mint, which the wallet checks before the lock
+    // the mint takes the free UTXO, and the wallet checks this before the lock
     let receive_data = rcv_party.blind_receive();
     let recipient = mint_recipient(&receive_data);
     let mint = party.mint_begin(party.online, &bfa_asset.asset_id, recipient);
@@ -1386,10 +1386,9 @@ fn checked_mint_keeps_slot_from_deleted_send() {
     );
     lock_mint(&token_contract, &bridge_contract, &mint);
 
-    // end the deleted send: only the mint matters here, not whether this errors
+    // the result of this end does not matter, only the mint does
     let send_end = rcv_party.wallet.send_end(rcv_party.online, signed_send);
 
-    // the mint completes and its recipient gets it
     evm_mine(EVM_FINALITY_DEPTH);
     rcv_party.refresh_all();
     let status = rcv_party.transfer_status_recipient(&receive_data.recipient_id);

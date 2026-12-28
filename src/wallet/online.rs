@@ -8661,20 +8661,20 @@ pub trait WalletOnline: WalletOffline {
         )
     }
 
-    /// Check that the operation of the given signed PSBT can still be ended. An operation saved by
-    /// its begin is ended (e.g. again, retried after a crash) only while it's still initiated: one
-    /// that has failed or progressed must not be broadcast again nor have its status brought back.
+    /// Check that the operation of the signed PSBT can still be ended.
+    /// A saved operation must be initiated. A deleted one keeps its transfer directory and fails.
+    /// A wallet that shares operations accepts a missing row, because it ends unsaved operations.
     fn check_end_initiated(&self, txn: &DbTxn, signed_psbt: &Psbt) -> Result<(), Error> {
         let txid = signed_psbt.unsigned_tx.compute_txid().to_string();
-        if let Some(existing) = txn
+        match txn
             .get_batch_transfers_by_txid(&txid)?
             .into_iter()
             .find(|batch_transfer| !batch_transfer.incoming)
-            && existing.status != TransferStatus::Initiated
         {
-            return Err(Error::CannotEndTransfer { txid });
+            Some(existing) if existing.status == TransferStatus::Initiated => Ok(()),
+            None if self.shares_operations() || !self.get_transfer_dir(&txid).exists() => Ok(()),
+            _ => Err(Error::CannotEndTransfer { txid }),
         }
-        Ok(())
     }
 
     fn inflate_end_impl(

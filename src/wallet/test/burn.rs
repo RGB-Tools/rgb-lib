@@ -1445,6 +1445,11 @@ fn end_after_fail_or_end() {
     assert_matches!(result, Err(Error::CannotEndTransfer { txid: t }) if t == txid);
     assert!(party.check_test_transfer_status_sender(&txid, TransferStatus::Failed));
 
+    // a deleted burn cannot be ended
+    assert!(party.delete_transfers(Some(batch_transfer_idx), false));
+    let result = party.burn_end_result(&signed_psbt);
+    assert_matches!(result, Err(Error::CannotEndTransfer { txid: t }) if t == txid);
+
     // an ended burn is not ended again
     let (_, txid, signed_psbt) = begin(&mut party);
     party.burn_end_result(&signed_psbt).unwrap();
