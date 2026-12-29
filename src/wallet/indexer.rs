@@ -271,6 +271,50 @@ fn relevant_txs<'a>(
     txs.filter(|tx| is_relevant(&index, tx)).collect()
 }
 
+/// The fee rate estimate for the given confirmation target, interpolated if `estimate_map` doesn't
+/// have it.
+#[cfg(feature = "esplora")]
+fn estimate_from_map(estimate_map: HashMap<u16, f64>, blocks: u16) -> Result<f64, Error> {
+    if estimate_map.is_empty() {
+        return Err(Error::CannotEstimateFees);
+    }
+    // map needs to be sorted for interpolation to work
+    let estimate_map = BTreeMap::from_iter(estimate_map);
+    Ok(match estimate_map.get(&blocks) {
+        Some(estimate) => *estimate,
+        None => {
+            // find the two closest keys
+            let mut lower_key = None;
+            let mut upper_key = None;
+            for k in estimate_map.keys() {
+                match k.cmp(&blocks) {
+                    cmp::Ordering::Less => {
+                        lower_key = Some(k);
+                    }
+                    cmp::Ordering::Greater => {
+                        upper_key = Some(k);
+                        break;
+                    }
+                    _ => unreachable!("already handled"),
+                }
+            }
+            // use linear interpolation formula
+            match (lower_key, upper_key) {
+                (Some(x1), Some(x2)) => {
+                    let y1 = estimate_map[x1];
+                    let y2 = estimate_map[x2];
+                    y1 + (blocks as f64 - *x1 as f64) / (*x2 as f64 - *x1 as f64) * (y2 - y1)
+                }
+                _ => {
+                    return Err(Error::Internal {
+                        details: s!("fee estimates map doesn't contain the expected keys"),
+                    });
+                }
+            }
+        }
+    })
+}
+
 impl Indexer {
     pub(crate) fn block_hash(&self, height: usize) -> Result<String, IndexerError> {
         Ok(match self {
@@ -332,45 +376,7 @@ impl Indexer {
             #[cfg(feature = "esplora")]
             Indexer::Esplora(client) => {
                 let estimate_map = client.get_fee_estimates().map_err(IndexerError::from)?; // in sat/vB
-                if estimate_map.is_empty() {
-                    return Err(Error::CannotEstimateFees);
-                }
-                // map needs to be sorted for interpolation to work
-                let estimate_map = BTreeMap::from_iter(estimate_map);
-                match estimate_map.get(&blocks) {
-                    Some(estimate) => *estimate,
-                    None => {
-                        // find the two closest keys
-                        let mut lower_key = None;
-                        let mut upper_key = None;
-                        for k in estimate_map.keys() {
-                            match k.cmp(&blocks) {
-                                cmp::Ordering::Less => {
-                                    lower_key = Some(k);
-                                }
-                                cmp::Ordering::Greater => {
-                                    upper_key = Some(k);
-                                    break;
-                                }
-                                _ => unreachable!("already handled"),
-                            }
-                        }
-                        // use linear interpolation formula
-                        match (lower_key, upper_key) {
-                            (Some(x1), Some(x2)) => {
-                                let y1 = estimate_map[x1];
-                                let y2 = estimate_map[x2];
-                                y1 + (blocks as f64 - *x1 as f64) / (*x2 as f64 - *x1 as f64)
-                                    * (y2 - y1)
-                            }
-                            _ => {
-                                return Err(Error::Internal {
-                                    details: s!("esplora map doesn't contain the expected keys"),
-                                });
-                            }
-                        }
-                    }
-                }
+                estimate_from_map(estimate_map, blocks)?
             }
         })
     }
@@ -1274,14 +1280,14 @@ mod tests {
         let res = run_esplora_fee_estimation_case(r#"{"1": 10.0, "3": 5.0}"#, 6).unwrap_err();
         assert_matches!(
             res,
-            Error::Internal { details } if details.contains("esplora map doesn't contain the expected keys")
+            Error::Internal { details } if details.contains("fee estimates map doesn't contain the expected keys")
         );
 
         // blocks below the lowest key: upper bound only
         let res = run_esplora_fee_estimation_case(r#"{"3": 5.0, "10": 2.0}"#, 1).unwrap_err();
         assert_matches!(
             res,
-            Error::Internal { details } if details.contains("esplora map doesn't contain the expected keys")
+            Error::Internal { details } if details.contains("fee estimates map doesn't contain the expected keys")
         );
     }
 
