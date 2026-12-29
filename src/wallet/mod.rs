@@ -158,7 +158,7 @@ pub(crate) const CONFIRMATION_MARGIN_SECS: u32 = 86400;
 /// replaced or evicted before confirming, to see the TX again if the indexer reports it again:
 /// the default time a Bitcoin Core node keeps a TX in its mempool. A TX reported again later is
 /// seen by a full sync.
-#[cfg(any(feature = "electrum", feature = "esplora"))]
+#[cfg(any(feature = "electrum", feature = "esplora", feature = "waterfalls"))]
 pub(crate) const DROPPED_TX_WATCH_SECS: u64 = 14 * 24 * 60 * 60;
 
 /// Maximum proof of work difficulty (leading zero bits) the wallet accepts to compute when posting

@@ -20,6 +20,9 @@ pub enum Indexer {
     /// Esplora indexer
     #[cfg(feature = "esplora")]
     Esplora(Box<EsploraClient>),
+    /// Waterfalls indexer
+    #[cfg(feature = "waterfalls")]
+    Waterfalls(Box<BdkWaterfallsClient>),
 }
 
 /// Bitcoin Core RPC client with the sync capabilities detected when going online.
@@ -273,7 +276,7 @@ fn relevant_txs<'a>(
 
 /// The fee rate estimate for the given confirmation target, interpolated if `estimate_map` doesn't
 /// have it.
-#[cfg(feature = "esplora")]
+#[cfg(any(feature = "esplora", feature = "waterfalls"))]
 fn estimate_from_map(estimate_map: HashMap<u16, f64>, blocks: u16) -> Result<f64, Error> {
     if estimate_map.is_empty() {
         return Err(Error::CannotEstimateFees);
@@ -326,6 +329,12 @@ impl Indexer {
             }
             #[cfg(feature = "esplora")]
             Indexer::Esplora(client) => client.get_block_hash(height as u32)?.to_string(),
+            #[cfg(feature = "waterfalls")]
+            Indexer::Waterfalls(client) => client
+                .inner
+                .get_block_hash(height as u32)
+                .map_err(WaterfallsError::from)?
+                .to_string(),
         })
     }
 
@@ -343,6 +352,11 @@ impl Indexer {
             }
             #[cfg(feature = "esplora")]
             Indexer::Esplora(client) => {
+                client.broadcast(tx)?;
+                Ok(())
+            }
+            #[cfg(feature = "waterfalls")]
+            Indexer::Waterfalls(client) => {
                 client.broadcast(tx)?;
                 Ok(())
             }
@@ -378,10 +392,15 @@ impl Indexer {
                 let estimate_map = client.get_fee_estimates().map_err(IndexerError::from)?; // in sat/vB
                 estimate_from_map(estimate_map, blocks)?
             }
+            #[cfg(feature = "waterfalls")]
+            Indexer::Waterfalls(client) => {
+                let estimate_map = client.get_fee_estimates().map_err(IndexerError::from)?; // in sat/vB
+                estimate_from_map(estimate_map, blocks)?
+            }
         })
     }
 
-    #[cfg(any(feature = "electrum", feature = "esplora"))]
+    #[cfg(any(feature = "electrum", feature = "esplora", feature = "waterfalls"))]
     pub(crate) fn full_scan<K: Ord + Clone, R: Into<FullScanRequest<K>>>(
         &self,
         request: R,
@@ -399,6 +418,10 @@ impl Indexer {
             Indexer::Esplora(client) => client
                 .full_scan(request, INDEXER_STOP_GAP, INDEXER_PARALLEL_REQUESTS)
                 .map_err(|e| IndexerError::from(*e)),
+            #[cfg(feature = "waterfalls")]
+            Indexer::Waterfalls(client) => {
+                Ok(client.full_scan(request, INDEXER_STOP_GAP, INDEXER_PARALLEL_REQUESTS, true)?)
+            }
         }
     }
 
@@ -423,6 +446,8 @@ impl Indexer {
             }
             #[cfg(feature = "esplora")]
             Indexer::Esplora(client) => client.get_height().map_err(IndexerError::from)?,
+            #[cfg(feature = "waterfalls")]
+            Indexer::Waterfalls(client) => client.get_tip().map_err(IndexerError::from)?.h,
         })
     }
 
@@ -505,6 +530,21 @@ impl Indexer {
                     Some(0)
                 }
             }
+            #[cfg(feature = "waterfalls")]
+            Indexer::Waterfalls(client) => {
+                let txid = Txid::from_str(txid).unwrap();
+                let Some(tx_status) = client.get_tx_status(txid).map_err(IndexerError::from)?
+                else {
+                    return Ok(None);
+                };
+                if let Some(tx_height) = tx_status.block_height {
+                    // the tip may come from a cached response, older than the TX status
+                    let height = max(self.get_latest_block_height()?, tx_height);
+                    Some(u64::from(height - tx_height) + 1)
+                } else {
+                    Some(0)
+                }
+            }
         })
     }
 
@@ -578,6 +618,11 @@ impl Indexer {
                 .is_some_and(|status| {
                     status.spent && status.status.is_some_and(|tx_status| tx_status.confirmed)
                 }),
+            #[cfg(feature = "waterfalls")]
+            Indexer::Waterfalls(client) => client
+                .get_spending_tx(*outpoint)
+                .map_err(IndexerError::from)?
+                .is_some_and(|(_, tx_status)| tx_status.confirmed),
         })
     }
 
@@ -595,10 +640,14 @@ impl Indexer {
             }
             #[cfg(feature = "esplora")]
             Indexer::Esplora(_) => {}
+            #[cfg(feature = "waterfalls")]
+            Indexer::Waterfalls(client) => {
+                client.populate_tx_cache(bdk_wallet.tx_graph().full_txs().map(|tx_node| tx_node.tx))
+            }
         }
     }
 
-    #[cfg(any(feature = "electrum", feature = "esplora"))]
+    #[cfg(any(feature = "electrum", feature = "esplora", feature = "waterfalls"))]
     pub(crate) fn sync<I: 'static>(
         &self,
         request: impl Into<SyncRequest<I>>,
@@ -614,6 +663,10 @@ impl Indexer {
             Indexer::Esplora(client) => client
                 .sync(request, INDEXER_PARALLEL_REQUESTS)
                 .map_err(|e| IndexerError::from(*e)),
+            #[cfg(feature = "waterfalls")]
+            Indexer::Waterfalls(client) => {
+                Ok(client.sync(request, INDEXER_PARALLEL_REQUESTS, true)?)
+            }
         }
     }
 }
@@ -1457,5 +1510,59 @@ mod tests {
         assert!(!run_esplora_output_spent_on_chain_case(
             r#"{"spent": false}"#
         ));
+    }
+
+    #[cfg(feature = "waterfalls")]
+    fn run_waterfalls_get_tx_confirmations_case(
+        status: usize,
+        status_body: &str,
+        tip_height: Option<u32>,
+    ) -> Result<Option<u64>, Error> {
+        let mut server = mockito::Server::new();
+        let mock_status = server
+            .mock("GET", format!("/tx/{TEST_TXID}/status").as_str())
+            .with_status(status)
+            .with_body(status_body)
+            .create();
+        let mock_tip = tip_height.map(|height| {
+            server
+                .mock("GET", "/v4/waterfalls")
+                .match_query(mockito::Matcher::Any)
+                .with_status(200)
+                .with_body(format!(
+                    r#"{{"txs_seen":{{"addresses":[[]]}},"page":0,"tip_meta":{{"b":"{TEST_TXID}","t":1,"h":{height}}}}}"#
+                ))
+                .create()
+        });
+        let client = waterfalls_client(&server.url(), BitcoinNetwork::Regtest);
+        let result = Indexer::Waterfalls(Box::new(client)).get_tx_confirmations(TEST_TXID);
+        mock_status.assert();
+        if let Some(mock) = mock_tip {
+            mock.assert();
+        }
+        result
+    }
+
+    #[cfg(feature = "waterfalls")]
+    #[test]
+    fn test_waterfalls_get_tx_confirmations() {
+        let confirmed = format!(
+            r#"{{"confirmed":true,"block_height":100,"block_hash":"{TEST_TXID}","block_time":1}}"#
+        );
+        let res = run_waterfalls_get_tx_confirmations_case(200, &confirmed, Some(102)).unwrap();
+        assert_eq!(res, Some(3));
+        // a tip older than the TX status
+        let res = run_waterfalls_get_tx_confirmations_case(200, &confirmed, Some(99)).unwrap();
+        assert_eq!(res, Some(1));
+
+        let mempool = r#"{"confirmed":false}"#;
+        let res = run_waterfalls_get_tx_confirmations_case(200, mempool, None).unwrap();
+        assert_eq!(res, Some(0));
+
+        let res = run_waterfalls_get_tx_confirmations_case(404, "CannotFindTx", None).unwrap();
+        assert_eq!(res, None);
+        // a server without the endpoint doesn't mean the TX is unknown
+        let res = run_waterfalls_get_tx_confirmations_case(404, "", None);
+        assert_matches!(res, Err(Error::Indexer { .. }));
     }
 }

@@ -32,6 +32,9 @@ bdk_electrum = { version = "0.24.1", optional = true, default-features = false, 
 bdk_esplora = { version = "0.22.3", optional = true, default-features = false, features = [
     "blocking-https-rustls",
 ] }
+bdk_waterfalls = { version = "0.1.0", optional = true, default-features = false, features = [
+    "blocking-https-rustls",
+] }
 # the bitcoin crate the RGB (and BDK) ones depend on: it's declared to enable its base64 feature,
 # which parsing a PSBT from its string needs also without the wallet (bdk_wallet enables it)
 bitcoin = { version = "0.32.102", default-features = false, features = [
@@ -141,8 +144,8 @@ optional = true
 features = ["rustls"]
 
 [features]
-default = ["wallet", "bitcoind", "electrum", "esplora", "bdk_file_store_migration", "rgb_fs_store_migration"]
-all = ["wallet", "bitcoind", "electrum", "esplora", "bdk_file_store_migration", "rgb_fs_store_migration"]
+default = ["wallet", "bitcoind", "electrum", "esplora", "waterfalls", "bdk_file_store_migration", "rgb_fs_store_migration"]
+all = ["wallet", "bitcoind", "electrum", "esplora", "waterfalls", "bdk_file_store_migration", "rgb_fs_store_migration"]
 # the wallet functionality; without it only the APIs that don't need a wallet (e.g. consignment
 # inspection and validation with resolvers provided by the caller, or with an indexer with an
 # indexer validation feature) are available, pulling in just the RGB crates and few other
@@ -201,6 +204,10 @@ esplora = [
     "esplora_validation",
     "bdk_esplora",
 ]
+waterfalls = [
+    "_online",
+    "waterfalls_validation",
+]
 # support for an indexer, only to validate consignments (not enabling the wallet functionality)
 bitcoind_validation = [
     "_validation",
@@ -214,6 +221,10 @@ electrum_validation = [
 esplora_validation = [
     "_validation",
     "rgb-ops/esplora_blocking",
+]
+waterfalls_validation = [
+    "_validation",
+    "bdk_waterfalls",
 ]
 camel_case = []
 

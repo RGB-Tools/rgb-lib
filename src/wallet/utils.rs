@@ -26,11 +26,11 @@ pub(crate) const ACCOUNT: u8 = 0;
 pub(crate) const KEYCHAIN_RGB: u8 = 0;
 pub(crate) const KEYCHAIN_BTC: u8 = 0;
 
-#[cfg(any(feature = "electrum", feature = "esplora"))]
+#[cfg(any(feature = "electrum", feature = "esplora", feature = "waterfalls"))]
 pub(crate) const INDEXER_STOP_GAP: usize = 20;
 #[cfg(feature = "electrum")]
 pub(crate) const INDEXER_BATCH_SIZE: usize = 5;
-#[cfg(feature = "esplora")]
+#[cfg(any(feature = "esplora", feature = "waterfalls"))]
 pub(crate) const INDEXER_PARALLEL_REQUESTS: usize = 5;
 
 #[cfg(feature = "_online")]
@@ -434,7 +434,7 @@ pub(crate) fn get_indexer_and_resolver(
     bitcoin_network: BitcoinNetwork,
 ) -> Result<(Indexer, Box<dyn RgbIndexer + Send>), Error> {
     #[cfg_attr(not(feature = "bitcoind"), allow(unused_mut))]
-    let mut indexer = build_indexer(indexer_config)?;
+    let mut indexer = build_indexer(indexer_config, bitcoin_network)?;
     // this also checks connectivity (and credentials for bitcoind)
     indexer.block_hash(0).map_err(|e| Error::InvalidIndexer {
         details: unreachable_indexer_details(indexer_config, &e),
@@ -455,7 +455,10 @@ pub(crate) fn get_indexer_and_resolver(
 /// Fails if support for the configured indexer is not compiled in. The returned client has not
 /// contacted the service yet, except for electrum, whose client connects on creation.
 #[cfg(feature = "_online")]
-pub(crate) fn build_indexer(indexer_config: &IndexerConfig) -> Result<Indexer, Error> {
+pub(crate) fn build_indexer(
+    indexer_config: &IndexerConfig,
+    #[cfg_attr(not(feature = "waterfalls"), allow(unused))] bitcoin_network: BitcoinNetwork,
+) -> Result<Indexer, Error> {
     match indexer_config {
         #[cfg(feature = "bitcoind")]
         IndexerConfig::Bitcoind { url, auth } => {
@@ -482,12 +485,23 @@ pub(crate) fn build_indexer(indexer_config: &IndexerConfig) -> Result<Indexer, E
         IndexerConfig::Esplora { url } => Ok(Indexer::Esplora(Box::new(
             EsploraClient::from_builder(esplora_config(url)),
         ))),
-        #[cfg(not(all(feature = "bitcoind", feature = "electrum", feature = "esplora")))]
+        #[cfg(feature = "waterfalls")]
+        IndexerConfig::Waterfalls { url } => Ok(Indexer::Waterfalls(Box::new(waterfalls_client(
+            url,
+            bitcoin_network,
+        )))),
+        #[cfg(not(all(
+            feature = "bitcoind",
+            feature = "electrum",
+            feature = "esplora",
+            feature = "waterfalls"
+        )))]
         _ => {
             let feature = match indexer_config {
                 IndexerConfig::Bitcoind { .. } => "bitcoind",
                 IndexerConfig::Electrum { .. } => "electrum",
                 IndexerConfig::Esplora { .. } => "esplora",
+                IndexerConfig::Waterfalls { .. } => "waterfalls",
             };
             Err(Error::InvalidIndexer {
                 details: format!(
@@ -499,13 +513,15 @@ pub(crate) fn build_indexer(indexer_config: &IndexerConfig) -> Result<Indexer, E
 }
 
 /// Detect which indexer is served at `indexer_url`: a Bitcoin Core node when `bitcoind_auth` is
-/// provided, otherwise an electrum or esplora server (detected by trying electrum first).
+/// provided, otherwise an electrum, waterfalls or esplora server (detected by trying them in this
+/// order).
 ///
 /// Returns `None` if no supported indexer can be detected.
 #[cfg(feature = "_online")]
 pub(crate) fn detect_indexer(
     indexer_url: &str,
     bitcoind_auth: Option<&BitcoindAuth>,
+    bitcoin_network: BitcoinNetwork,
 ) -> Option<IndexerConfig> {
     if let Some(auth) = bitcoind_auth {
         return cfg!(feature = "bitcoind").then(|| IndexerConfig::Bitcoind {
@@ -516,8 +532,19 @@ pub(crate) fn detect_indexer(
     let electrum = IndexerConfig::Electrum {
         url: indexer_url.to_string(),
     };
-    if build_indexer(&electrum).is_ok() {
+    if build_indexer(&electrum, bitcoin_network).is_ok() {
         return Some(electrum);
+    }
+    // only a waterfalls server has a public key, an age one
+    #[cfg(feature = "waterfalls")]
+    if waterfalls_client(indexer_url, bitcoin_network)
+        .inner
+        .server_recipient()
+        .is_ok_and(|key| key.starts_with("age1"))
+    {
+        return Some(IndexerConfig::Waterfalls {
+            url: indexer_url.to_string(),
+        });
     }
     cfg!(feature = "esplora").then(|| IndexerConfig::Esplora {
         url: indexer_url.to_string(),
@@ -1104,16 +1131,19 @@ mod tests {
     #[cfg(all(feature = "electrum", not(feature = "esplora")))]
     #[test]
     fn test_detect_indexer_invalid_url_returns_none() {
-        let result = detect_indexer("not_a_valid_url", None);
+        let result = detect_indexer("not_a_valid_url", None, BitcoinNetwork::Regtest);
         assert!(result.is_none());
     }
 
     #[cfg(feature = "_online")]
     #[test]
     fn test_build_indexer_invalid_url() {
-        let result = build_indexer(&IndexerConfig::Electrum {
-            url: s!("not_a_valid_url"),
-        });
+        let result = build_indexer(
+            &IndexerConfig::Electrum {
+                url: s!("not_a_valid_url"),
+            },
+            BitcoinNetwork::Regtest,
+        );
         #[cfg(feature = "electrum")]
         let details = "not a valid electrum server";
         #[cfg(not(feature = "electrum"))]

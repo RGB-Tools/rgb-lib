@@ -118,6 +118,20 @@ _wait_for_esplora() {
     done
 }
 
+_wait_for_waterfalls() {
+    # wait for waterfalls to have indexed the chain
+    start_time=$(date +%s)
+    until curl -sf -o /dev/null "http://127.0.0.1:3105/block-height/111"; do
+        current_time=$(date +%s)
+        if [ $((current_time - start_time)) -gt $TIMEOUT ]; then
+            echo "Timeout waiting for waterfalls to start"
+            $COMPOSE logs waterfalls
+            exit 1
+        fi
+        sleep 1
+    done
+}
+
 _wait_for_proxy() {
     # wait for proxy to have completed startup
     proxy_service_name="$1"
@@ -171,7 +185,7 @@ prepare_tests_environment() {
     TESTS=1
 
     COMPOSE="$COMPOSE --profile tests"
-    EXPOSED_PORTS+=(3001 3002 3003 18444 18445 50002 50003 50004 50005 50006 8094 8140 8141)
+    EXPOSED_PORTS+=(3001 3002 3003 3105 18444 18445 50002 50003 50004 50005 50006 8094 8140 8141)
 
     PROXY_MOD_PROTO="proxy-mod-proto"
     PROXY_MOD_API="proxy-mod-api"
@@ -209,6 +223,8 @@ prepare_tests_environment() {
     _wait_for_electrs electrs_signet_custom
 
     _wait_for_esplora esplora
+
+    _wait_for_waterfalls
 
     _wait_for_proxy proxy
 

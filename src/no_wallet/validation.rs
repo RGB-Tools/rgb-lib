@@ -7,9 +7,17 @@
 
 use super::*;
 
-#[cfg(any(feature = "electrum_validation", feature = "esplora_validation"))]
+#[cfg(any(
+    feature = "electrum_validation",
+    feature = "esplora_validation",
+    feature = "waterfalls_validation"
+))]
 pub(crate) const INDEXER_TIMEOUT: u64 = 10;
-#[cfg(any(feature = "electrum_validation", feature = "esplora_validation"))]
+#[cfg(any(
+    feature = "electrum_validation",
+    feature = "esplora_validation",
+    feature = "waterfalls_validation"
+))]
 pub(crate) const INDEXER_RETRIES: u8 = 3;
 
 /// Indexer to connect to, see `OnlineOptions::indexer_config` (with the `wallet` feature) and
@@ -46,6 +54,12 @@ pub enum IndexerConfig {
         /// URL of the esplora server
         url: String,
     },
+    /// A waterfalls server (0.12 or later). Requires the `waterfalls` feature (or
+    /// `waterfalls_validation` to only validate consignments).
+    Waterfalls {
+        /// URL of the waterfalls server
+        url: String,
+    },
 }
 
 #[cfg(feature = "_validation")]
@@ -53,7 +67,10 @@ impl IndexerConfig {
     /// URL of the indexer.
     pub fn url(&self) -> &str {
         match self {
-            Self::Bitcoind { url, .. } | Self::Electrum { url } | Self::Esplora { url } => url,
+            Self::Bitcoind { url, .. }
+            | Self::Electrum { url }
+            | Self::Esplora { url }
+            | Self::Waterfalls { url } => url,
         }
     }
 
@@ -63,6 +80,7 @@ impl IndexerConfig {
             Self::Bitcoind { .. } => IndexerProtocol::Bitcoind,
             Self::Electrum { .. } => IndexerProtocol::Electrum,
             Self::Esplora { .. } => IndexerProtocol::Esplora,
+            Self::Waterfalls { .. } => IndexerProtocol::Waterfalls,
         }
     }
 }
@@ -95,6 +113,8 @@ pub enum IndexerProtocol {
     Electrum,
     /// An indexer implementing the esplora protocol
     Esplora,
+    /// A waterfalls server
+    Waterfalls,
 }
 
 #[cfg(feature = "_validation")]
@@ -558,6 +578,8 @@ pub(crate) enum IndexerClient {
     Electrum(Box<ElectrumClient>),
     #[cfg(feature = "esplora_validation")]
     Esplora(Box<EsploraClient>),
+    #[cfg(feature = "waterfalls_validation")]
+    Waterfalls(Box<BdkWaterfallsClient>),
 }
 
 #[cfg(feature = "_validation")]
@@ -566,7 +588,11 @@ impl IndexerClient {
     /// and, for a Bitcoin Core node, it has a synced transaction index.
     ///
     /// Fails if support for the configured indexer is not compiled in.
-    pub(crate) fn new(indexer_config: &IndexerConfig) -> Result<Self, Error> {
+    pub(crate) fn new(
+        indexer_config: &IndexerConfig,
+        #[cfg_attr(not(feature = "waterfalls_validation"), allow(unused))]
+        bitcoin_network: BitcoinNetwork,
+    ) -> Result<Self, Error> {
         let unreachable = |e: &dyn fmt::Display| Error::InvalidIndexer {
             details: unreachable_indexer_details(indexer_config, e),
         };
@@ -587,10 +613,15 @@ impl IndexerClient {
             IndexerConfig::Esplora { url } => {
                 Self::Esplora(Box::new(EsploraClient::from_builder(esplora_config(url))))
             }
+            #[cfg(feature = "waterfalls_validation")]
+            IndexerConfig::Waterfalls { url } => {
+                Self::Waterfalls(Box::new(waterfalls_client(url, bitcoin_network)))
+            }
             #[cfg(not(all(
                 feature = "bitcoind_validation",
                 feature = "electrum_validation",
-                feature = "esplora_validation"
+                feature = "esplora_validation",
+                feature = "waterfalls_validation"
             )))]
             _ => return Err(unsupported_indexer(indexer_config)),
         };
@@ -614,6 +645,12 @@ impl IndexerClient {
             Self::Electrum(client) => client.block_header(height)?.block_hash().to_string(),
             #[cfg(feature = "esplora_validation")]
             Self::Esplora(client) => client.get_block_hash(height as u32)?.to_string(),
+            #[cfg(feature = "waterfalls_validation")]
+            Self::Waterfalls(client) => client
+                .inner
+                .get_block_hash(height as u32)
+                .map_err(WaterfallsError::from)?
+                .to_string(),
         })
     }
 
@@ -637,6 +674,8 @@ impl IndexerClient {
             }
             #[cfg(feature = "esplora_validation")]
             Self::Esplora(client) => client.get_height().map_err(IndexerError::from)?,
+            #[cfg(feature = "waterfalls_validation")]
+            Self::Waterfalls(client) => client.get_tip().map_err(IndexerError::from)?.h,
         })
     }
 }
@@ -678,10 +717,15 @@ pub(crate) fn get_resolver(
             AnyResolver::esplora_blocking(esplora_config(url))
                 .expect("esplora_blocking wraps an infallible builder and always returns Ok"),
         ),
+        #[cfg(feature = "waterfalls_validation")]
+        IndexerConfig::Waterfalls { url } => Box::new(WaterfallsResolver {
+            inner: waterfalls_client(url, bitcoin_network),
+        }),
         #[cfg(not(all(
             feature = "bitcoind_validation",
             feature = "electrum_validation",
-            feature = "esplora_validation"
+            feature = "esplora_validation",
+            feature = "waterfalls_validation"
         )))]
         _ => return Err(unsupported_indexer(indexer_config)),
     };
@@ -702,6 +746,7 @@ pub(crate) fn unreachable_indexer_details(
         IndexerConfig::Bitcoind { .. } => format!("cannot connect to bitcoind: {err}"),
         IndexerConfig::Electrum { .. } => s!("not a valid electrum server"),
         IndexerConfig::Esplora { .. } => s!("not a valid esplora server"),
+        IndexerConfig::Waterfalls { .. } => s!("not a valid waterfalls server"),
     }
 }
 
@@ -710,7 +755,8 @@ pub(crate) fn unreachable_indexer_details(
 #[cfg(not(all(
     feature = "bitcoind_validation",
     feature = "electrum_validation",
-    feature = "esplora_validation"
+    feature = "esplora_validation",
+    feature = "waterfalls_validation"
 )))]
 #[cfg(feature = "_validation")]
 fn unsupported_indexer(indexer_config: &IndexerConfig) -> Error {
@@ -718,6 +764,7 @@ fn unsupported_indexer(indexer_config: &IndexerConfig) -> Error {
         IndexerConfig::Bitcoind { .. } => "bitcoind",
         IndexerConfig::Electrum { .. } => "electrum",
         IndexerConfig::Esplora { .. } => "esplora",
+        IndexerConfig::Waterfalls { .. } => "waterfalls",
     };
     Error::InvalidIndexer {
         details: format!(
@@ -751,6 +798,99 @@ pub(crate) fn esplora_config(indexer_url: &str) -> EsploraBuilder {
     EsploraBuilder::new(indexer_url)
         .max_retries(INDEXER_RETRIES.into())
         .timeout(INDEXER_TIMEOUT)
+}
+
+#[cfg(feature = "waterfalls_validation")]
+pub(crate) fn waterfalls_client(
+    indexer_url: &str,
+    bitcoin_network: BitcoinNetwork,
+) -> BdkWaterfallsClient {
+    let client = WaterfallsBuilder::new(indexer_url)
+        .max_retries(INDEXER_RETRIES.into())
+        .timeout(INDEXER_TIMEOUT)
+        .build_blocking();
+    BdkWaterfallsClient::new(client, bitcoin_network.into())
+}
+
+/// Wrapper of a waterfalls client, necessary to implement the foreign resolver traits.
+#[cfg(feature = "waterfalls_validation")]
+struct WaterfallsResolver {
+    inner: BdkWaterfallsClient,
+}
+
+#[cfg(feature = "waterfalls_validation")]
+impl ResolveWitness for WaterfallsResolver {
+    fn check_chain_net(&self, chain_net: ChainNet) -> Result<(), WitnessResolverError> {
+        let block_hash = self
+            .inner
+            .inner
+            .get_block_hash(0)
+            .map_err(|e| WitnessResolverError::ResolverIssue(None, e.to_string()))?;
+        if chain_net.chain_hash() != ChainHash::from_genesis_block_hash(block_hash) {
+            return Err(WitnessResolverError::WrongChainNet);
+        }
+        Ok(())
+    }
+
+    fn resolve_witness(&self, txid: RgbTxid) -> Result<WitnessStatus, WitnessResolverError> {
+        let issue =
+            |e: WaterfallsError| WitnessResolverError::ResolverIssue(Some(txid), e.to_string());
+        let Some(status) = self.inner.get_tx_status(txid).map_err(issue)? else {
+            return Ok(WitnessStatus::Unresolved);
+        };
+        // the TX may have left the mempool in the meanwhile
+        let Some(tx) = self.inner.fetch_tx(txid).map_err(issue)? else {
+            return Ok(WitnessStatus::Unresolved);
+        };
+        let ord = match status.block_height.zip(status.block_time) {
+            Some((height, time)) => NonZeroU32::new(height)
+                .and_then(|height| WitnessPos::bitcoin(height, time as i64))
+                .map(WitnessOrd::Mined)
+                .ok_or(WitnessResolverError::InvalidResolverData)?,
+            None if status.confirmed => return Err(WitnessResolverError::InvalidResolverData),
+            None => WitnessOrd::Tentative,
+        };
+        Ok(WitnessStatus::Resolved(tx.as_ref().clone(), ord))
+    }
+
+    fn get_block_header(&self, height: NonZeroU32) -> Result<BlockHeader, WitnessResolverError> {
+        let client = &self.inner.inner;
+        client
+            .get_block_hash(height.get())
+            .and_then(|block_hash| client.get_header_by_hash(&block_hash))
+            .map_err(|e| WitnessResolverError::ResolverIssue(None, e.to_string()))
+    }
+}
+
+#[cfg(feature = "waterfalls_validation")]
+impl ResolveSpvProof for WaterfallsResolver {
+    fn resolve_spv_proof(&self, txid: RgbTxid) -> Result<SpvProof, WitnessResolverError> {
+        let proof = self
+            .inner
+            .inner
+            .get_merkle_proof(&txid)
+            .map_err(|e| WitnessResolverError::ResolverIssue(None, e.to_string()))?
+            .ok_or_else(|| {
+                WitnessResolverError::ResolverIssue(Some(txid), s!("TX is unknown or not mined"))
+            })?;
+        let block_height =
+            NonZeroU32::new(proof.block_height).ok_or(WitnessResolverError::InvalidResolverData)?;
+        let pos =
+            u32::try_from(proof.pos).map_err(|_| WitnessResolverError::InvalidResolverData)?;
+        // the merkle path elements are parsed as TXIDs, hence already in internal byte order
+        let merkle = proof
+            .merkle
+            .into_iter()
+            .map(|node| TxMerkleNode::from_byte_array(node.to_byte_array()))
+            .collect::<Vec<_>>();
+        let merkle =
+            Confined::try_from(merkle).map_err(|_| WitnessResolverError::InvalidResolverData)?;
+        Ok(SpvProof {
+            block_height,
+            pos,
+            merkle,
+        })
+    }
 }
 
 /// Validate the RGB consignment (transfer or contract) at the given path, without a wallet.
@@ -827,7 +967,7 @@ pub fn validate_consignment(
     min_confirmations: Option<u8>,
     options: &ValidationOptions,
 ) -> Result<ConsignmentValidation, Error> {
-    let indexer = IndexerClient::new(indexer_config)?;
+    let indexer = IndexerClient::new(indexer_config, options.bitcoin_network)?;
     let resolver = get_resolver(indexer_config, options.bitcoin_network)?;
     let safe_height = min_confirmations
         .map(|min_confirmations| -> Result<_, Error> {

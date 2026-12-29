@@ -208,6 +208,10 @@ fn success() {
             url: BITCOIND_URL.to_string(),
             auth: bitcoind_pass_auth(),
         },
+        #[cfg(feature = "waterfalls")]
+        IndexerConfig::Waterfalls {
+            url: WATERFALLS_URL.to_string(),
+        },
     ];
     for indexer_config in indexer_configs {
         let other_validation = validate_consignment(

@@ -7082,6 +7082,19 @@ fn min_confirmations_esplora() {
     min_confirmations_common(&mut party, &mut rcv_party, true);
 }
 
+#[cfg(feature = "waterfalls")]
+#[test]
+#[parallel]
+fn min_confirmations_waterfalls() {
+    initialize();
+
+    // wallets
+    let mut party = get_funded_party!(WATERFALLS_URL.to_string());
+    let mut rcv_party = get_funded_party!(WATERFALLS_URL.to_string());
+
+    min_confirmations_common(&mut party, &mut rcv_party, false);
+}
+
 #[cfg(feature = "electrum")]
 #[test]
 #[parallel]
@@ -7936,6 +7949,20 @@ fn max_fee_exceeded_esplora() {
     max_fee_exceeded_common(&asset.asset_id, &mut party, &mut rcv_party, 2);
 }
 
+#[cfg(feature = "waterfalls")]
+#[test]
+#[serial]
+fn max_fee_exceeded_waterfalls() {
+    initialize();
+
+    let mut party = get_funded_party!(WATERFALLS_URL.to_string());
+    let mut rcv_party = get_empty_party!(WATERFALLS_URL.to_string());
+
+    let asset = party.issue_asset_nia(None);
+
+    max_fee_exceeded_common(&asset.asset_id, &mut party, &mut rcv_party, 2);
+}
+
 #[cfg(feature = "_online")]
 fn min_relay_fee_common(
     asset_id: &str,
@@ -8082,6 +8109,20 @@ fn min_relay_fee_esplora() {
 
     let mut party = get_funded_party!(ESPLORA_URL.to_string());
     let mut rcv_party = get_empty_party!(ESPLORA_URL.to_string());
+
+    let asset = party.issue_asset_nia(None);
+
+    min_relay_fee_common(&asset.asset_id, &mut party, &mut rcv_party, 3);
+}
+
+#[cfg(feature = "waterfalls")]
+#[test]
+#[parallel]
+fn min_relay_fee_waterfalls() {
+    initialize();
+
+    let mut party = get_funded_party!(WATERFALLS_URL.to_string());
+    let mut rcv_party = get_empty_party!(WATERFALLS_URL.to_string());
 
     let asset = party.issue_asset_nia(None);
 

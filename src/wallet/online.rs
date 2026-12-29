@@ -24,30 +24,32 @@ pub(crate) const MAX_BLOCK_ESTIMATION: u16 = 1008;
 /// network or doesn't have the required functionality.
 ///
 /// A Bitcoin Core node is only detected when `bitcoind_auth` is provided, otherwise the URL is
-/// probed for an electrum server first and assumed to be an esplora one if that fails. See
-/// [`IndexerConfig`] for the meaning of the returned protocol.
+/// probed for an electrum server first, then for a waterfalls one, and assumed to be an esplora one
+/// if both fail. See [`IndexerConfig`] for the meaning of the returned protocol.
 pub fn check_indexer_url(
     indexer_url: &str,
     bitcoind_auth: Option<&BitcoindAuth>,
     bitcoin_network: BitcoinNetwork,
 ) -> Result<IndexerProtocol, Error> {
     let indexer_config =
-        detect_indexer(indexer_url, bitcoind_auth).ok_or_else(|| Error::InvalidIndexer {
-            details: if bitcoind_auth.is_some() {
-                s!("bitcoind support is not enabled (requires the `bitcoind` feature)")
-            } else {
-                s!("not a valid electrum nor esplora server")
-            },
+        detect_indexer(indexer_url, bitcoind_auth, bitcoin_network).ok_or_else(|| {
+            Error::InvalidIndexer {
+                details: if bitcoind_auth.is_some() {
+                    s!("bitcoind support is not enabled (requires the `bitcoind` feature)")
+                } else {
+                    s!("not a valid electrum, esplora nor waterfalls server")
+                },
+            }
         })?;
     get_indexer_and_resolver(&indexer_config, bitcoin_network).map_err(|e| {
         // the esplora config is a blind fallback guess (see detect_indexer), so an unreachable
-        // esplora server means neither probed protocol answered
+        // esplora server means no probed protocol answered
         match (&indexer_config, &e) {
             (IndexerConfig::Esplora { .. }, Error::InvalidIndexer { details })
                 if details == "not a valid esplora server" =>
             {
                 Error::InvalidIndexer {
-                    details: s!("not a valid electrum nor esplora server"),
+                    details: s!("not a valid electrum, esplora nor waterfalls server"),
                 }
             }
             _ => e,
@@ -466,6 +468,19 @@ pub trait WalletOnline: WalletOffline {
                             } else if message.contains("Fee exceeds maximum configured") {
                                 return Err(Error::MaxFeeExceeded { txid: txid.clone() });
                             }
+                        }
+                    }
+                    #[cfg(feature = "waterfalls")]
+                    IndexerError::Waterfalls(ref e) => {
+                        let err_str = e.to_string();
+                        if err_str.contains("min relay fee not met")
+                            || err_str.contains("mempool min fee not met")
+                        {
+                            return Err(Error::MinFeeNotMet { txid: txid.clone() });
+                        } else if err_str.contains("Fee exceeds maximum configured")
+                            || err_str.contains("max-fee-exceeded")
+                        {
+                            return Err(Error::MaxFeeExceeded { txid: txid.clone() });
                         }
                     }
                 }

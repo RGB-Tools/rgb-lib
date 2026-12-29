@@ -43,7 +43,8 @@ export type BitcoindAuth =
 export type IndexerConfig =
   | { Bitcoind: { url: string; auth: BitcoindAuth } }
   | { Electrum: { url: string } }
-  | { Esplora: { url: string } };
+  | { Esplora: { url: string } }
+  | { Waterfalls: { url: string } };
 
 export type AssetFilter = "AnyOrNone" | "None" | { Id: string };
 

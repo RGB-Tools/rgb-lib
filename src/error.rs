@@ -1091,6 +1091,10 @@ pub(crate) enum IndexerError {
     #[cfg(feature = "esplora_validation")]
     #[error("Esplora error: {0}")]
     Esplora(#[from] EsploraError),
+
+    #[cfg(feature = "waterfalls_validation")]
+    #[error("Waterfalls error: {0}")]
+    Waterfalls(#[from] WaterfallsError),
 }
 
 #[cfg(feature = "wallet")]
@@ -1419,6 +1423,12 @@ mod tests {
         #[cfg(feature = "esplora")]
         {
             let err = IndexerError::Esplora(EsploraError::InvalidResponse);
+            let err = Error::from(err);
+            assert_matches!(err, Error::Indexer { details } if !details.is_empty());
+        }
+        #[cfg(feature = "waterfalls")]
+        {
+            let err = IndexerError::Waterfalls(WaterfallsError::ChainChanged);
             let err = Error::from(err);
             assert_matches!(err, Error::Indexer { details } if !details.is_empty());
         }

@@ -94,6 +94,18 @@ fn success_esplora() {
     success_common(&mut party, true);
 }
 
+#[cfg(feature = "waterfalls")]
+#[test]
+#[ignore = "should be executed alone for performance reasons"]
+#[serial]
+fn success_waterfalls() {
+    initialize();
+
+    let mut party = get_funded_noutxo_party!(WATERFALLS_URL.to_string());
+
+    success_common(&mut party, false);
+}
+
 #[cfg(feature = "_online")]
 fn fail_common(party: &SinglesigParty, esplora: bool) {
     for _ in 0..100 {
@@ -140,6 +152,18 @@ fn fail_esplora() {
     let party = get_empty_party!(ESPLORA_URL.to_string());
 
     fail_common(&party, true)
+}
+
+#[cfg(feature = "waterfalls")]
+#[test]
+#[ignore = "should be executed alone for performance reasons"]
+#[serial]
+fn fail_waterfalls() {
+    initialize();
+
+    let party = get_empty_party!(WATERFALLS_URL.to_string());
+
+    fail_common(&party, false)
 }
 
 #[cfg(feature = "electrum")]

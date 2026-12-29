@@ -29,7 +29,7 @@
 //!
 //! ## External services
 //! The library uses an external indexer to get information about the Bitcoin network.
-//! At the moment Electrum and Esplora are supported.
+//! At the moment Bitcoin Core, Electrum, Esplora and Waterfalls are supported.
 //!
 //! RGB asset operations may require the exchange of off-chain data in the form of consignment or
 //! media files with a counterparty. To do so the library is able to interact with a proxy server to
@@ -40,16 +40,16 @@
 //!
 //! ## Features
 //! The wallet functionality requires the `wallet` feature (enabled by default and by all the
-//! indexer features: `bitcoind`, `electrum` and `esplora`). Without it the library only provides
-//! the APIs that don't need a wallet, like [`no_wallet::inspect_consignment`],
+//! indexer features: `bitcoind`, `electrum`, `esplora` and `waterfalls`). Without it the library
+//! only provides the APIs that don't need a wallet, like [`no_wallet::inspect_consignment`],
 //! [`no_wallet::inspect_fascia`] (which checks what the PSBT of an operation commits to) and
 //! [`no_wallet::validate_consignment_with_resolver`] (consignment validation with resolvers
 //! provided by the caller, for witnesses, mints and reject lists), depending on few crates other
 //! than the RGB ones and on no network client. Validating with an indexer, like
 //! `no_wallet::validate_consignment`, requires an indexer validation feature
-//! (`bitcoind_validation`, `electrum_validation` or `esplora_validation`, enabled by the
-//! corresponding indexer feature), which adds the indexer client and an HTTP client (to confirm
-//! mints and read reject lists), without enabling the `wallet` feature.
+//! (`bitcoind_validation`, `electrum_validation`, `esplora_validation` or `waterfalls_validation`,
+//! enabled by the corresponding indexer feature), which adds the indexer client and an HTTP client
+//! (to confirm mints and read reject lists), without enabling the `wallet` feature.
 //!
 //! The [`no_wallet`] module also provides the objects and helpers that don't need a wallet at all,
 //! which the wallet APIs also use and re-export: [`no_wallet::Outpoint`], the recipient ID ones
@@ -144,11 +144,16 @@
 // the network": enabling it on its own leaves no indexer to talk to
 #[cfg(all(
     feature = "_online",
-    not(any(feature = "bitcoind", feature = "electrum", feature = "esplora"))
+    not(any(
+        feature = "bitcoind",
+        feature = "electrum",
+        feature = "esplora",
+        feature = "waterfalls"
+    ))
 ))]
 compile_error!(
-    "the `_online` feature cannot be enabled on its own: enable one of `bitcoind`, `electrum` or \
-     `esplora` instead"
+    "the `_online` feature cannot be enabled on its own: enable one of `bitcoind`, `electrum`, \
+     `esplora` or `waterfalls` instead"
 );
 // the `_validation` feature is implied by each indexer validation feature and stands for "this
 // build can validate consignments reaching the network": enabling it on its own leaves no indexer
@@ -158,12 +163,14 @@ compile_error!(
     not(any(
         feature = "bitcoind_validation",
         feature = "electrum_validation",
-        feature = "esplora_validation"
+        feature = "esplora_validation",
+        feature = "waterfalls_validation"
     ))
 ))]
 compile_error!(
     "the `_validation` feature cannot be enabled on its own: enable one of \
-     `bitcoind_validation`, `electrum_validation` or `esplora_validation` instead"
+     `bitcoind_validation`, `electrum_validation`, `esplora_validation` or \
+     `waterfalls_validation` instead"
 );
 
 // defined here, rather than with the wallet test helpers, to be available to the tests of every
@@ -248,7 +255,7 @@ pub use crate::{
 use std::cell::Cell;
 use std::cell::RefCell;
 // `cmp::Ordering` is qualified, as the crate also imports `sync::atomic::Ordering`
-#[cfg(feature = "esplora")]
+#[cfg(any(feature = "esplora", feature = "waterfalls"))]
 use std::cmp;
 #[cfg(all(test, unix, feature = "wallet"))]
 use std::os::unix::fs::{PermissionsExt, symlink};
@@ -281,12 +288,14 @@ use std::{
 #[cfg(any(feature = "wallet", feature = "_validation"))]
 use std::{collections::BTreeSet, time::Duration};
 
+#[cfg(any(feature = "wallet", feature = "waterfalls_validation"))]
+use amplify::confinement::Confined;
 use amplify::confinement::MediumOrdMap;
 #[cfg(test)]
 use amplify::confinement::NonEmptyVec;
 use amplify::{ByteArray, Wrapper, s};
 #[cfg(feature = "wallet")]
-use amplify::{Bytes32, bmap, confinement::Confined};
+use amplify::{Bytes32, bmap};
 #[cfg(feature = "_online")]
 use base64::{Engine as _, engine::general_purpose};
 #[cfg(feature = "bitcoind")]
@@ -299,7 +308,7 @@ use bdk_esplora::EsploraExt;
 use bdk_wallet::Update;
 #[cfg(all(test, feature = "wallet"))]
 use bdk_wallet::bitcoin::{TxIn, absolute::LockTime, transaction::Version};
-#[cfg(any(feature = "electrum", feature = "esplora"))]
+#[cfg(any(feature = "electrum", feature = "esplora", feature = "waterfalls"))]
 use bdk_wallet::chain::spk_client::{FullScanRequest, FullScanResponse, SyncRequest, SyncResponse};
 #[cfg(feature = "bitcoind")]
 use bdk_wallet::chain::{Indexer as _, keychain_txout::KeychainTxOutIndex};
@@ -333,6 +342,10 @@ use bdk_wallet::{
 #[cfg(feature = "_online")]
 use bdk_wallet::{
     bitcoin::blockdata::fee_rate::FeeRate, chain::DescriptorExt, coin_selection::InsufficientFunds,
+};
+#[cfg(feature = "waterfalls_validation")]
+use bdk_waterfalls::{
+    BdkWaterfallsClient, Error as WaterfallsError, waterfalls_client::Builder as WaterfallsBuilder,
 };
 #[cfg(feature = "wallet")]
 use chacha20poly1305::{Key, KeyInit, XChaCha20Poly1305, XNonce, aead::Aead};
@@ -370,13 +383,21 @@ use rgbinvoice::RgbInvoiceBuilder;
 use rgbinvoice::{AddressPayload, Beneficiary, RgbInvoice, RgbTransport, XChainNet};
 #[cfg(feature = "wallet")]
 use rgbstd::SecretSeal;
+#[cfg(all(feature = "waterfalls_validation", not(feature = "wallet")))]
+use rgbstd::bitcoin::hashes::Hash as _;
 #[cfg(not(feature = "wallet"))]
 use rgbstd::bitcoin::psbt::{Psbt, PsbtParseError};
+#[cfg(feature = "waterfalls_validation")]
+use rgbstd::bitcoin::{TxMerkleNode, constants::ChainHash};
 #[cfg(feature = "rgb_fs_store_migration")]
 use rgbstd::containers::legacy::ConsignmentV0;
 #[cfg(feature = "rgb_fs_store_migration")]
 use rgbstd::contract::{KnownState, OpWitness, OutputAssignment};
-#[cfg(feature = "_validation")]
+#[cfg(any(
+    feature = "bitcoind_validation",
+    feature = "electrum_validation",
+    feature = "esplora_validation"
+))]
 use rgbstd::indexers::AnyResolver;
 #[cfg(feature = "_validation")]
 use rgbstd::indexers::Indexer as RgbIndexer;
@@ -543,6 +564,8 @@ use crate::no_wallet::validation::checked_bitcoind_indexes;
 use crate::no_wallet::validation::electrum_config;
 #[cfg(feature = "esplora")]
 use crate::no_wallet::validation::esplora_config;
+#[cfg(feature = "waterfalls")]
+use crate::no_wallet::validation::waterfalls_client;
 #[cfg(feature = "_online")]
 use crate::no_wallet::validation::{
     ChainResolver, OffchainResolver, PendingClaims, RejectList, RejectListSource,
@@ -578,9 +601,9 @@ use crate::wallet::test::{
 };
 #[cfg(feature = "electrum")]
 use crate::wallet::utils::INDEXER_BATCH_SIZE;
-#[cfg(feature = "esplora")]
+#[cfg(any(feature = "esplora", feature = "waterfalls"))]
 use crate::wallet::utils::INDEXER_PARALLEL_REQUESTS;
-#[cfg(any(feature = "electrum", feature = "esplora"))]
+#[cfg(any(feature = "electrum", feature = "esplora", feature = "waterfalls"))]
 use crate::wallet::utils::INDEXER_STOP_GAP;
 #[cfg(feature = "wallet")]
 use crate::wallet::utils::{check_psbt_parsable, strip_rgb_data};

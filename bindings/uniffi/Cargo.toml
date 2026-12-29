@@ -24,6 +24,7 @@ rgb-lib = { version = "0.3.0-beta.9", path = "../../", features = [
     "bitcoind",
     "electrum",
     "esplora",
+    "waterfalls",
 ] }
 uniffi = { version = "0.33", default-features = false, features = [
     "macro-scaffolding",

@@ -57,9 +57,10 @@ cargo test --workspace --all-features
 ```
 
 This command will run five [bitcoind] nodes, five [electrs] nodes, one
-[esplora] node, four [RGB proxy] instances, one [RGB multisig hub] instance, an
-[nginx] server (serving reject lists) and an EVM ([anvil]) node, in order to
-perform integration tests in regtest and custom signet environments.
+[esplora] node, one [waterfalls] server, four [RGB proxy] instances, one [RGB
+multisig hub] instance, an [nginx] server (serving reject lists) and an EVM
+([anvil]) node, in order to perform integration tests in regtest and custom
+signet environments.
 
 Services will not be stopped automatically after the test run. To stop them and
 remove all containers, from the project root execute:
@@ -92,3 +93,4 @@ transitions of an asset transfer and [multisig][docs-multisig] coordination.
 [esplora]: https://github.com/Blockstream/esplora
 [nginx]: https://nginx.org
 [rgb-protocol]: https://github.com/rgb-protocol
+[waterfalls]: https://github.com/RCasatta/waterfalls

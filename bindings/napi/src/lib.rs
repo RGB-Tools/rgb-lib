@@ -1072,6 +1072,7 @@ pub enum IndexerProtocol {
     Bitcoind,
     Electrum,
     Esplora,
+    Waterfalls,
 }
 
 impl From<RgbLibIndexerProtocol> for IndexerProtocol {
@@ -1080,6 +1081,7 @@ impl From<RgbLibIndexerProtocol> for IndexerProtocol {
             RgbLibIndexerProtocol::Bitcoind => IndexerProtocol::Bitcoind,
             RgbLibIndexerProtocol::Electrum => IndexerProtocol::Electrum,
             RgbLibIndexerProtocol::Esplora => IndexerProtocol::Esplora,
+            RgbLibIndexerProtocol::Waterfalls => IndexerProtocol::Waterfalls,
         }
     }
 }

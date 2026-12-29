@@ -85,8 +85,13 @@ fn fail() {
     #[cfg(all(feature = "esplora", not(feature = "electrum")))]
     let indexer_url = ESPLORA_URL;
     #[cfg(all(
-        feature = "bitcoind",
+        feature = "waterfalls",
         not(any(feature = "electrum", feature = "esplora"))
+    ))]
+    let indexer_url = WATERFALLS_URL;
+    #[cfg(all(
+        feature = "bitcoind",
+        not(any(feature = "electrum", feature = "esplora", feature = "waterfalls"))
     ))]
     let indexer_url = BITCOIND_URL;
     party.go_online(false, Some(indexer_url));
@@ -129,6 +134,15 @@ fn fail() {
         );
     }
 
+    #[cfg(feature = "waterfalls")]
+    {
+        // waterfalls wrong network
+        let result = party_testnet.go_online_result(false, Some(WATERFALLS_URL));
+        assert!(
+            matches!(result, Err(Error::InvalidIndexer { details: m }) if m == details_another_chain )
+        );
+    }
+
     // bad online object
     let wrong_online = Online { id: 1 };
     let result = party.wallet.check_online(wrong_online);
@@ -147,7 +161,7 @@ fn bitcoind() {
     let mut rcv_party = get_funded_party!(BITCOIND_URL.to_string());
     match party.wallet.indexer() {
         Indexer::Bitcoind(client) => assert!(client.block_filters),
-        #[cfg(any(feature = "electrum", feature = "esplora"))]
+        #[cfg(any(feature = "electrum", feature = "esplora", feature = "waterfalls"))]
         _ => panic!("expected a bitcoind indexer"),
     }
 
@@ -289,7 +303,7 @@ fn bitcoind_no_block_filters() {
     let mut party = get_empty_party!(BITCOIND_NO_FILTERS_URL.to_string());
     match party.wallet.indexer() {
         Indexer::Bitcoind(client) => assert!(!client.block_filters),
-        #[cfg(any(feature = "electrum", feature = "esplora"))]
+        #[cfg(any(feature = "electrum", feature = "esplora", feature = "waterfalls"))]
         _ => panic!("expected a bitcoind indexer"),
     }
 
@@ -1016,4 +1030,112 @@ fn witness_receive_replaced() {
     drop(rcv_party);
     let mut reopened = offline_party!(Wallet::new(wallet_data, keys).unwrap());
     reopened.go_online_result(false, None).unwrap();
+}
+
+#[cfg(feature = "waterfalls")]
+#[test]
+#[parallel]
+fn waterfalls() {
+    initialize();
+
+    let mut party = get_funded_party!(WATERFALLS_URL.to_string());
+    let mut rcv_party = get_funded_party!(WATERFALLS_URL.to_string());
+    let asset = party.issue_asset_nia(None);
+
+    // a donation to a witness receive settling with no confirmations: the recipient doesn't
+    // broadcast the TX, which the server reports right away but includes in the history of its
+    // scripts only later
+    let receive_data = rcv_party
+        .wallet
+        .witness_receive(
+            Some(rcv_party.online),
+            None,
+            Assignment::Any,
+            ReceiveAmountPolicy::Whatever,
+            default_rcv_expiration(),
+            TRANSPORT_ENDPOINTS.clone(),
+            0,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+    let recipient_map = HashMap::from([(
+        asset.asset_id.clone(),
+        vec![Recipient {
+            assignment: Assignment::Fungible(AMOUNT_SMALL),
+            recipient_id: receive_data.recipient_id.clone(),
+            witness_data: Some(WitnessData {
+                amount_sat: 1000,
+                blinding: None,
+            }),
+            transport_endpoints: TRANSPORT_ENDPOINTS.clone(),
+            public_key: Some(receive_data.public_key.clone()),
+            expiration_timestamp: Some(receive_data.expiration_timestamp),
+            encryption: Encryption::Optional,
+        }],
+    )]);
+    let txid = party
+        .wallet
+        .send(
+            party.online,
+            recipient_map,
+            true,
+            FEE_RATE,
+            0,
+            default_send_expiration(),
+            Some(PROXY_ENDPOINT.clone()),
+        )
+        .unwrap()
+        .txid;
+    // broadcast, then settled
+    for _ in 0..2 {
+        rcv_party.wait_for_refresh(None);
+        party.wait_for_refresh(Some(&asset.asset_id));
+    }
+    let rcv_transfer = rcv_party.get_test_transfer_recipient(&receive_data.recipient_id);
+    let (rcv_transfer_data, _) = rcv_party.get_test_transfer_data(&rcv_transfer);
+    assert_eq!(rcv_transfer_data.status, TransferStatus::Settled);
+    // the received allocation is on a TXO the wallet knows
+    let unspents = rcv_party
+        .wallet
+        .list_unspents(Some(rcv_party.online), true, true)
+        .unwrap();
+    let received = unspents.iter().find(|u| u.utxo.outpoint.txid == txid);
+    let utxo = &received.expect("the received UTXO is listed").utxo;
+    assert!(utxo.exists);
+    assert_eq!(utxo.btc_amount, 1000);
+    let (transfer, _, _) = party.get_test_transfer_sender(&txid);
+    let (transfer_data, _) = party.get_test_transfer_data(&transfer);
+    assert_eq!(transfer_data.status, TransferStatus::Settled);
+
+    // an output is spent on chain once the TX spending it is confirmed
+    let rgb_txid = RgbTxid::from_str(&txid).unwrap();
+    let resolver = party.wallet.blockchain_resolver();
+    let resolve = || match resolver.resolve_witness(rgb_txid).unwrap() {
+        WitnessStatus::Resolved(tx, ord) => (tx, ord),
+        WitnessStatus::Unresolved => panic!("the TX is known"),
+    };
+    let tx = resolve().0;
+    let spent = tx.input[0].previous_output;
+    let indexer = party.wallet.indexer();
+    let confirmed = |ord| matches!(ord, WitnessOrd::Mined(_));
+    if !confirmed(resolve().1) {
+        mine(false);
+    }
+    assert!(confirmed(resolve().1));
+    assert!(indexer.output_spent_on_chain(&spent).unwrap());
+    let unspent = BdkOutPoint::new(rgb_txid, tx.output.len() as u32);
+    assert!(!indexer.output_spent_on_chain(&unspent).unwrap());
+
+    // the proof of the TX is valid for the header of its block
+    let spv_resolver = party.wallet.spv_resolver().unwrap();
+    let proof = spv_resolver.resolve_spv_proof(rgb_txid).unwrap();
+    let header = resolver.get_block_header(proof.block_height).unwrap();
+    proof.validate(rgb_txid, &header).unwrap();
+    let unknown = RgbTxid::from_str(FAKE_TXID).unwrap();
+    let result = spv_resolver.resolve_spv_proof(unknown);
+    assert_matches!(result, Err(WitnessResolverError::ResolverIssue(Some(t), _)) if t == unknown);
+    let result = resolver.resolve_witness(unknown).unwrap();
+    assert_matches!(result, WitnessStatus::Unresolved);
 }

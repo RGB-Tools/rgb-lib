@@ -547,6 +547,7 @@ interface IndexerConfig {
   Bitcoind(string url, BitcoindAuth auth);
   Electrum(string url);
   Esplora(string url);
+  Waterfalls(string url);
 };
 
 [Remote]
@@ -554,6 +555,7 @@ enum IndexerProtocol {
   "Bitcoind",
   "Electrum",
   "Esplora",
+  "Waterfalls",
 };
 
 [Remote]

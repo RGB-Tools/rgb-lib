@@ -311,7 +311,8 @@ pub(crate) fn get_tx_confirmations(indexer_url: &str, txid: &str) -> Option<u64>
     let indexer_config = IndexerConfig::Electrum {
         url: indexer_url.to_string(),
     };
-    let indexer = build_indexer(&indexer_config).expect("cannot get indexer");
+    let indexer =
+        build_indexer(&indexer_config, BitcoinNetwork::Regtest).expect("cannot get indexer");
     indexer.get_tx_confirmations(txid).unwrap()
 }
 
@@ -423,9 +424,9 @@ pub(crate) fn wait_indexers_sync() {
         .max()
         .unwrap();
     // bitcoind is queried directly, so there is no indexer to wait for
-    #[cfg(not(any(feature = "electrum", feature = "esplora")))]
+    #[cfg(not(any(feature = "electrum", feature = "esplora", feature = "waterfalls")))]
     let _ = (t_0, max_blockcount);
-    #[cfg(any(feature = "electrum", feature = "esplora"))]
+    #[cfg(any(feature = "electrum", feature = "esplora", feature = "waterfalls"))]
     loop {
         std::thread::sleep(std::time::Duration::from_millis(100));
         let mut all_synced = true;
@@ -451,11 +452,15 @@ pub(crate) fn wait_indexers_sync() {
             IndexerConfig::Esplora {
                 url: ESPLORA_URL.to_string(),
             },
+            #[cfg(feature = "waterfalls")]
+            IndexerConfig::Waterfalls {
+                url: WATERFALLS_URL.to_string(),
+            },
         ];
 
         for indexer_config in indexer_configs {
             let err_msg = format!("cannot get indexer {}", indexer_config.url());
-            let indexer = build_indexer(&indexer_config).expect(&err_msg);
+            let indexer = build_indexer(&indexer_config, BitcoinNetwork::Regtest).expect(&err_msg);
             if indexer.block_hash(max_blockcount as usize).is_err() {
                 all_synced = false;
             }

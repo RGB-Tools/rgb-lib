@@ -1114,13 +1114,22 @@ pub(crate) fn test_indexer_config(indexer_url: &str) -> IndexerConfig {
     if indexer_url == ESPLORA_URL {
         return IndexerConfig::Esplora { url };
     }
+    #[cfg(feature = "waterfalls")]
+    if indexer_url == WATERFALLS_URL {
+        return IndexerConfig::Waterfalls { url };
+    }
     #[cfg(feature = "electrum")]
     return IndexerConfig::Electrum { url };
     #[cfg(all(feature = "esplora", not(feature = "electrum")))]
     return IndexerConfig::Esplora { url };
     #[cfg(all(
-        feature = "bitcoind",
+        feature = "waterfalls",
         not(any(feature = "electrum", feature = "esplora"))
+    ))]
+    return IndexerConfig::Waterfalls { url };
+    #[cfg(all(
+        feature = "bitcoind",
+        not(any(feature = "electrum", feature = "esplora", feature = "waterfalls"))
     ))]
     return IndexerConfig::Bitcoind {
         url,

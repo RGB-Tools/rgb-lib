@@ -73,6 +73,7 @@ pub enum IndexerConfig {
     Bitcoind { url: String, auth: BitcoindAuth },
     Electrum { url: String },
     Esplora { url: String },
+    Waterfalls { url: String },
 }
 impl From<IndexerConfig> for RgbLibIndexerConfig {
     fn from(orig: IndexerConfig) -> Self {
@@ -83,6 +84,7 @@ impl From<IndexerConfig> for RgbLibIndexerConfig {
             },
             IndexerConfig::Electrum { url } => RgbLibIndexerConfig::Electrum { url },
             IndexerConfig::Esplora { url } => RgbLibIndexerConfig::Esplora { url },
+            IndexerConfig::Waterfalls { url } => RgbLibIndexerConfig::Waterfalls { url },
         }
     }
 }

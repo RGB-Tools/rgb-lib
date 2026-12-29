@@ -73,6 +73,22 @@ services:
     ports:
       - 50004:50001
       - 8094:80
+  waterfalls:
+    image: ghcr.io/rcasatta/waterfalls:0.12.0-docker
+    profiles: ['tests']
+    # exits if the node isn't ready yet
+    restart: on-failure
+    environment:
+      NETWORK: bitcoin-regtest
+      NODE_URL: http://bitcoind:18443
+      RPC_USER_PASSWORD: user:default_password
+      LISTEN: 0.0.0.0:3105
+      # slow, for the tests to cover the TXs not in the histories yet
+      MEMPOOL_SLEEP_BETWEEN_CYCLES_MS: 3000
+    ports:
+      - 3105:3105
+    depends_on:
+      - bitcoind
   proxy:
     image: ghcr.io/rgb-tools/rgb-proxy-server:0.4.0
     environment:

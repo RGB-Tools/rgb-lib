@@ -59,7 +59,7 @@ use crate::wallet::multisig::HUB_OPS_DIR;
 use crate::wallet::online::*;
 #[cfg(feature = "electrum")]
 use crate::wallet::rust_only::check_proxy_url;
-#[cfg(any(feature = "electrum", feature = "esplora"))]
+#[cfg(any(feature = "electrum", feature = "esplora", feature = "waterfalls"))]
 use crate::wallet::utils::build_indexer;
 #[cfg(all(feature = "electrum", feature = "rgb_fs_store_migration"))]
 use crate::wallet::utils::{RGB_RUNTIME_DELETING_DIR, RGB_RUNTIME_DIR};
@@ -172,6 +172,8 @@ const ELECTRUM_BLOCKSTREAM_URL: &str = "127.0.0.1:50003";
 const ELECTRUM_SIGNET_CUSTOM_URL: &str = "127.0.0.1:50005";
 #[cfg(any(feature = "electrum", feature = "esplora"))]
 const ESPLORA_URL: &str = "http://127.0.0.1:8094/regtest/api";
+#[cfg(feature = "waterfalls")]
+const WATERFALLS_URL: &str = "http://127.0.0.1:3105";
 #[cfg(feature = "electrum")]
 const MULTISIG_HUB_URL: &str = "http://127.0.0.1:8141";
 #[cfg(feature = "electrum")]
@@ -241,8 +243,13 @@ pub(crate) const FAILED_WITNESS_RECEIVE_GRACE_SECS: u32 = 604800;
 #[cfg(all(feature = "esplora", not(feature = "electrum")))]
 const DEFAULT_INDEXER_URL: &str = ESPLORA_URL;
 #[cfg(all(
-    feature = "bitcoind",
+    feature = "waterfalls",
     not(any(feature = "electrum", feature = "esplora"))
+))]
+const DEFAULT_INDEXER_URL: &str = WATERFALLS_URL;
+#[cfg(all(
+    feature = "bitcoind",
+    not(any(feature = "electrum", feature = "esplora", feature = "waterfalls"))
 ))]
 const DEFAULT_INDEXER_URL: &str = BITCOIND_URL;
 #[cfg(feature = "electrum")]
@@ -253,8 +260,13 @@ const INVALID_INDEXER_MSG: &str = "not a valid electrum server";
 #[cfg(all(feature = "esplora", not(feature = "electrum")))]
 const INVALID_INDEXER_MSG: &str = "not a valid esplora server";
 #[cfg(all(
-    feature = "bitcoind",
+    feature = "waterfalls",
     not(any(feature = "electrum", feature = "esplora"))
+))]
+const INVALID_INDEXER_MSG: &str = "not a valid waterfalls server";
+#[cfg(all(
+    feature = "bitcoind",
+    not(any(feature = "electrum", feature = "esplora", feature = "waterfalls"))
 ))]
 const INVALID_INDEXER_MSG: &str = "cannot connect to bitcoind";
 

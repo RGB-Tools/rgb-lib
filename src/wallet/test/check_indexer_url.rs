@@ -43,15 +43,25 @@ fn success_esplora() {
     assert_matches!(result, Ok(IndexerProtocol::Esplora));
 }
 
+#[cfg(feature = "waterfalls")]
+#[test]
+#[parallel]
+fn success_waterfalls() {
+    initialize();
+
+    let result = check_indexer_url(WATERFALLS_URL, None, BitcoinNetwork::Regtest);
+    assert_matches!(result, Ok(IndexerProtocol::Waterfalls));
+}
+
 #[cfg(feature = "bitcoind")]
 #[test]
 #[parallel]
 fn fail_bitcoind() {
     initialize();
 
-    // bitcoind URL without credentials is not an electrum nor esplora server
+    // bitcoind URL without credentials is not an electrum, esplora nor waterfalls server
     let result = check_indexer_url(BITCOIND_URL, None, BitcoinNetwork::Regtest);
-    let invalid_indexer = s!("not a valid electrum nor esplora server");
+    let invalid_indexer = s!("not a valid electrum, esplora nor waterfalls server");
     assert_matches!(result, Err(Error::InvalidIndexer { details: m }) if m == invalid_indexer);
 
     // wrong credentials
@@ -112,6 +122,18 @@ fn fail_esplora() {
     assert_matches!(result, Err(Error::InvalidIndexer { details: m }) if m == details);
 }
 
+#[cfg(feature = "waterfalls")]
+#[test]
+#[parallel]
+fn fail_waterfalls() {
+    initialize();
+
+    // wrong network
+    let result = check_indexer_url(WATERFALLS_URL, None, BitcoinNetwork::Testnet);
+    let details = "resolver is for another chain-network pair";
+    assert_matches!(result, Err(Error::InvalidIndexer { details: m }) if m == details);
+}
+
 #[test]
 #[parallel]
 fn fail_detection() {
@@ -120,6 +142,6 @@ fn fail_detection() {
     // a URL speaking no supported protocol: the electrum probe fails and, when enabled, the
     // esplora fallback then fails to answer
     let result = check_indexer_url(PROXY_URL, None, BitcoinNetwork::Regtest);
-    let invalid_indexer = s!("not a valid electrum nor esplora server");
+    let invalid_indexer = s!("not a valid electrum, esplora nor waterfalls server");
     assert_matches!(result, Err(Error::InvalidIndexer { details: m }) if m == invalid_indexer);
 }

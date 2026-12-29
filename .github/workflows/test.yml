@@ -90,12 +90,19 @@ jobs:
           SKIP_INIT=1 cargo test --profile reldebug --no-default-features --features esplora go_online::fail
           SKIP_INIT=1 cargo test --profile reldebug --no-default-features --features esplora send::min_confirmations_esplora
           SKIP_INIT=1 cargo test --profile reldebug --no-default-features --features esplora send::min_relay_fee_esplora
+      - name: Test with waterfalls feature
+        run: |
+          cargo test --profile reldebug --no-default-features --features waterfalls get_fee_estimation::success_waterfalls -- --ignored
+          SKIP_INIT=1 cargo test --profile reldebug --no-default-features --features waterfalls go_online::fail
+          SKIP_INIT=1 cargo test --profile reldebug --no-default-features --features waterfalls go_online::waterfalls
+          SKIP_INIT=1 cargo test --profile reldebug --no-default-features --features waterfalls send::min_confirmations_waterfalls
+          SKIP_INIT=1 cargo test --profile reldebug --no-default-features --features waterfalls send::min_relay_fee_waterfalls
       - name: Test with no default features
         run: |
           cargo test --profile reldebug --no-default-features
       - name: Test with indexer validation features
         run: |
-          cargo test --profile reldebug --no-default-features --features bitcoind_validation,electrum_validation,esplora_validation
+          cargo test --profile reldebug --no-default-features --features bitcoind_validation,electrum_validation,esplora_validation,waterfalls_validation
       - name: Test with wallet feature
         run: |
           cargo test --profile reldebug --no-default-features --features wallet

@@ -202,7 +202,7 @@ pub enum SyncKeychain {
 
 #[cfg(feature = "_online")]
 impl SyncKeychain {
-    #[cfg(any(feature = "electrum", feature = "esplora"))]
+    #[cfg(any(feature = "electrum", feature = "esplora", feature = "waterfalls"))]
     fn keychain(&self) -> KeychainKind {
         match self {
             SyncKeychain::Colored => KeychainKind::External,
@@ -257,7 +257,7 @@ impl WalletInternals {
     pub(crate) fn bitcoind_and_bdk_mut(&mut self) -> Option<(&BitcoindClient, &mut BdkWallet)> {
         match &self.online_data.as_ref().expect("wallet is online").indexer {
             Indexer::Bitcoind(client) => Some((client, &mut self.bdk_wallet)),
-            #[cfg(any(feature = "electrum", feature = "esplora"))]
+            #[cfg(any(feature = "electrum", feature = "esplora", feature = "waterfalls"))]
             _ => None,
         }
     }
@@ -1015,10 +1015,10 @@ pub trait WalletCore {
             return self.finish_sync(txn, options, include_spent, &pending_witness_scripts);
         }
 
-        #[cfg(not(any(feature = "electrum", feature = "esplora")))]
-        unreachable!("without electrum/esplora the indexer can only be bitcoind");
+        #[cfg(not(any(feature = "electrum", feature = "esplora", feature = "waterfalls")))]
+        unreachable!("without electrum/esplora/waterfalls the indexer can only be bitcoind");
 
-        #[cfg(any(feature = "electrum", feature = "esplora"))]
+        #[cfg(any(feature = "electrum", feature = "esplora", feature = "waterfalls"))]
         {
             self.sync_bdk_via_requests(options, &pending_witness_scripts)?;
             self.finish_sync(txn, options, include_spent, &pending_witness_scripts)
@@ -1053,7 +1053,7 @@ pub trait WalletCore {
     /// canonical, with its outputs unspent, forever. The TXs spending an output of this wallet are
     /// left out: the wallet applies the ones it broadcasts before the indexer can report them, so
     /// a sync right after a broadcast would evict them.
-    #[cfg(any(feature = "electrum", feature = "esplora"))]
+    #[cfg(any(feature = "electrum", feature = "esplora", feature = "waterfalls"))]
     fn incoming_unconfirmed_spk_txids(&self, keychain: KeychainKind) -> Vec<(ScriptBuf, Txid)> {
         let spk_index = self.bdk_wallet().spk_index();
         self.bdk_wallet()
@@ -1092,7 +1092,7 @@ pub trait WalletCore {
     /// the outputs dropped with it. Not to query them forever, they are watched for
     /// [`DROPPED_TX_WATCH_SECS`] only, and the TXs conflicting with a confirmed one the BDK wallet
     /// knows, and their descendants, are left out, as they can't be reported again.
-    #[cfg(any(feature = "electrum", feature = "esplora"))]
+    #[cfg(any(feature = "electrum", feature = "esplora", feature = "waterfalls"))]
     fn non_canonical_txs_spks(&self, keychain: KeychainKind) -> HashSet<ScriptBuf> {
         let bdk_wallet = self.bdk_wallet();
         let spk_index = bdk_wallet.spk_index();
@@ -1146,8 +1146,8 @@ pub trait WalletCore {
             .collect()
     }
 
-    /// Sync the BDK wallet via SPK-based requests to an electrum/esplora indexer.
-    #[cfg(any(feature = "electrum", feature = "esplora"))]
+    /// Sync the BDK wallet via SPK-based requests to an electrum/esplora/waterfalls indexer.
+    #[cfg(any(feature = "electrum", feature = "esplora", feature = "waterfalls"))]
     fn sync_bdk_via_requests(
         &mut self,
         options: SyncOptions,

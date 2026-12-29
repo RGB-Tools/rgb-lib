@@ -2692,6 +2692,7 @@ mod tests {
         assert_eq!(IndexerProtocol::Bitcoind.to_string(), "Bitcoind");
         assert_eq!(IndexerProtocol::Electrum.to_string(), "Electrum");
         assert_eq!(IndexerProtocol::Esplora.to_string(), "Esplora");
+        assert_eq!(IndexerProtocol::Waterfalls.to_string(), "Waterfalls");
     }
 
     #[test]
