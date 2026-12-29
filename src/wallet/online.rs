@@ -392,7 +392,7 @@ fn check_get_ack_error(err: JsonRpcError) -> Result<(), Error> {
 pub trait WalletOnline: WalletOffline {
     fn blockchain_resolver(&self) -> ChainResolver<'_> {
         ChainResolver {
-            inner: &self.online_data().as_ref().unwrap().resolver,
+            inner: self.online_data().as_ref().unwrap().resolver.as_ref(),
         }
     }
 

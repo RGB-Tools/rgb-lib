@@ -432,7 +432,7 @@ pub(crate) fn check_proxy(proxy_url: &str) -> Result<ServerInfoResponse, Error> 
 pub(crate) fn get_indexer_and_resolver(
     indexer_config: &IndexerConfig,
     bitcoin_network: BitcoinNetwork,
-) -> Result<(Indexer, AnyResolver), Error> {
+) -> Result<(Indexer, Box<dyn RgbIndexer + Send>), Error> {
     #[cfg_attr(not(feature = "bitcoind"), allow(unused_mut))]
     let mut indexer = build_indexer(indexer_config)?;
     // this also checks connectivity (and credentials for bitcoind)

@@ -762,7 +762,7 @@ pub trait WalletCore {
         {
             self.online_data()
                 .as_ref()
-                .map(|d| &d.resolver as &dyn ResolveSpvProof)
+                .map(|d| d.resolver.as_ref() as &dyn ResolveSpvProof)
         }
         #[cfg(not(feature = "_online"))]
         {

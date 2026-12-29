@@ -378,6 +378,8 @@ use rgbstd::containers::legacy::ConsignmentV0;
 use rgbstd::contract::{KnownState, OpWitness, OutputAssignment};
 #[cfg(feature = "_validation")]
 use rgbstd::indexers::AnyResolver;
+#[cfg(feature = "_validation")]
+use rgbstd::indexers::Indexer as RgbIndexer;
 #[cfg(feature = "bitcoind")]
 use rgbstd::indexers::bitcoind_blocking::bitcoincore_rpc::jsonrpc::Error as BitcoindJsonRpcError;
 #[cfg(feature = "bitcoind_validation")]

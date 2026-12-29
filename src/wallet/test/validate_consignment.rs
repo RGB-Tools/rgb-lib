@@ -990,7 +990,7 @@ fn mint() {
             validate_consignment_with_resolver(
                 &consignment_path,
                 &ChainResolver {
-                    inner: &indexer_resolver,
+                    inner: indexer_resolver.as_ref(),
                 },
                 claim_resolver.map(|r| r as &dyn ResolveClaim),
                 reject_list_resolver.map(|r| r as &dyn ResolveRejectList),
@@ -1175,7 +1175,7 @@ fn reject_list() {
         validate_consignment_with_resolver(
             &consignment_path,
             &ChainResolver {
-                inner: &indexer_resolver,
+                inner: indexer_resolver.as_ref(),
             },
             None,
             reject_list_resolver.map(|r| r as &dyn ResolveRejectList),

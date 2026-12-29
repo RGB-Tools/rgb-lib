@@ -662,20 +662,22 @@ pub(crate) fn checked_bitcoind_indexes(client: &BitcoindRpcClient) -> Result<boo
 pub(crate) fn get_resolver(
     indexer_config: &IndexerConfig,
     bitcoin_network: BitcoinNetwork,
-) -> Result<AnyResolver, Error> {
+) -> Result<Box<dyn RgbIndexer + Send>, Error> {
     let invalid = |details: String| Error::InvalidIndexer { details };
-    let resolver = match indexer_config {
+    let resolver: Box<dyn RgbIndexer + Send> = match indexer_config {
         #[cfg(feature = "bitcoind_validation")]
         IndexerConfig::Bitcoind { url, auth } => {
-            AnyResolver::bitcoind_blocking(url, auth.into()).map_err(invalid)?
+            Box::new(AnyResolver::bitcoind_blocking(url, auth.into()).map_err(invalid)?)
         }
         #[cfg(feature = "electrum_validation")]
         IndexerConfig::Electrum { url } => {
-            AnyResolver::electrum_blocking(url, Some(electrum_config())).map_err(invalid)?
+            Box::new(AnyResolver::electrum_blocking(url, Some(electrum_config())).map_err(invalid)?)
         }
         #[cfg(feature = "esplora_validation")]
-        IndexerConfig::Esplora { url } => AnyResolver::esplora_blocking(esplora_config(url))
-            .expect("esplora_blocking wraps an infallible builder and always returns Ok"),
+        IndexerConfig::Esplora { url } => Box::new(
+            AnyResolver::esplora_blocking(esplora_config(url))
+                .expect("esplora_blocking wraps an infallible builder and always returns Ok"),
+        ),
         #[cfg(not(all(
             feature = "bitcoind_validation",
             feature = "electrum_validation",
@@ -838,7 +840,9 @@ pub fn validate_consignment(
         .and_then(NonZeroU32::new);
     validate_consignment_file(
         consignment_path,
-        &ChainResolver { inner: &resolver },
+        &ChainResolver {
+            inner: resolver.as_ref(),
+        },
         ClaimResolution::Evm(evm_rpc_urls),
         Some(&RemoteRejectListResolver {
             evm_rpc_urls,
@@ -1104,11 +1108,11 @@ impl ResolveRejectList for RemoteRejectListResolver<'_> {
     }
 }
 
-/// The wallet's on-chain witness resolver (the indexer-backed [`AnyResolver`]).
+/// The wallet's on-chain witness resolver (the indexer-backed one).
 #[cfg(feature = "_validation")]
 #[doc(hidden)]
 pub struct ChainResolver<'a> {
-    pub(crate) inner: &'a AnyResolver,
+    pub(crate) inner: &'a dyn RgbIndexer,
 }
 
 #[cfg(feature = "_validation")]
