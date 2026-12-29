@@ -5264,6 +5264,16 @@ pub trait WalletOnline: WalletOffline {
                         },
                         false,
                     )?;
+                    // the indexer may report a TX before including it in the history of its
+                    // scripts: once settled the TXO would not be looked for anymore
+                    let bdk_txid = Txid::from_str(&txid).expect("DB holds valid txids");
+                    if self.bdk_wallet().tx_graph().get_tx(bdk_txid).is_none() {
+                        debug!(
+                            self.logger(),
+                            "TX not synced yet, settling at a later refresh"
+                        );
+                        return Ok(None);
+                    }
                 }
                 let outpoint = Outpoint {
                     txid: txid.clone(),
