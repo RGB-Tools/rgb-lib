@@ -850,6 +850,18 @@ pub(crate) fn list_assets(
     Ok(serde_json::to_string(&res)?)
 }
 
+pub(crate) fn list_rejected_allocations(
+    wallet: &COpaqueStruct,
+    online: *const c_char,
+    asset_id: *const c_char,
+) -> Result<String, Error> {
+    let wallet = Wallet::from_opaque(wallet)?;
+    let online = convert_online(online)?;
+    let asset_id = ptr_to_string(asset_id);
+    let res = wallet.list_rejected_allocations(online, asset_id)?;
+    Ok(serde_json::to_string(&res)?)
+}
+
 pub(crate) fn list_transactions(
     wallet: &COpaqueStruct,
     online: *const c_char,

@@ -35,14 +35,15 @@ use rgb_lib::{
         Outpoint, PendingVanillaTx, ProofOfReserves, PsbtInputInfo, PsbtInspection, PsbtOutputInfo,
         ReceiveData, ReceivedMint, Recipient as RgbLibRecipient,
         RecipientInfo as RgbLibRecipientInfo, RecipientType, RefreshFilter, RefreshTransferStatus,
-        RefreshedTransfer, RespondToOperation as RgbLibRespondToOperation,
-        RgbAllocation as RgbLibRgbAllocation, RgbInputInfo as RgbLibRgbInputInfo,
-        RgbInspection as RgbLibRgbInspection, RgbOperationInfo as RgbLibRgbOperationInfo,
-        RgbOutputInfo as RgbLibRgbOutputInfo, RgbTransitionInfo as RgbLibRgbTransitionInfo,
-        RgbWalletOpsOffline, RgbWalletOpsOnline, SendBeginResult, SendDetails, SinglesigKeys,
-        SpvProofFill, SyncKeychain as RgbLibSyncKeychain, SyncOptions as RgbLibSyncOptions,
-        SyncStrategy, Token, TokenLight, Transaction, TransactionType, Transfer as RgbLibTransfer,
-        TransferKind, TransferScope as RgbLibTransferScope, TransferTransportEndpoint,
+        RefreshedTransfer, RejectedAllocation as RgbLibRejectedAllocation,
+        RespondToOperation as RgbLibRespondToOperation, RgbAllocation as RgbLibRgbAllocation,
+        RgbInputInfo as RgbLibRgbInputInfo, RgbInspection as RgbLibRgbInspection,
+        RgbOperationInfo as RgbLibRgbOperationInfo, RgbOutputInfo as RgbLibRgbOutputInfo,
+        RgbTransitionInfo as RgbLibRgbTransitionInfo, RgbWalletOpsOffline, RgbWalletOpsOnline,
+        SendBeginResult, SendDetails, SinglesigKeys, SpvProofFill,
+        SyncKeychain as RgbLibSyncKeychain, SyncOptions as RgbLibSyncOptions, SyncStrategy, Token,
+        TokenLight, Transaction, TransactionType, Transfer as RgbLibTransfer, TransferKind,
+        TransferScope as RgbLibTransferScope, TransferTransportEndpoint,
         TransitionGlobal as RgbLibTransitionGlobal, TransportEndpoint as RgbLibTransportEndpoint,
         TypeOfAssignment, TypeOfTransition, Unspent as RgbLibUnspent, UserRole, Utxo,
         ValidatedWitness as RgbLibValidatedWitness, ValidationOptions as RgbLibValidationOptions,
@@ -416,6 +417,19 @@ impl From<RgbAllocation> for RgbLibRgbAllocation {
             asset_id: orig.asset_id,
             assignment: orig.assignment.into(),
             settled: orig.settled,
+        }
+    }
+}
+// temporary solution needed because the UDL Enum and Remote attributes are incompatible with each other
+pub struct RejectedAllocation {
+    pub outpoint: Outpoint,
+    pub assignment: Assignment,
+}
+impl From<RgbLibRejectedAllocation> for RejectedAllocation {
+    fn from(orig: RgbLibRejectedAllocation) -> Self {
+        Self {
+            outpoint: orig.outpoint,
+            assignment: orig.assignment.into(),
         }
     }
 }
@@ -2119,6 +2133,19 @@ impl Wallet {
             .map(|a| a.into())
     }
 
+    fn list_rejected_allocations(
+        &self,
+        online: Online,
+        asset_id: String,
+    ) -> Result<Vec<RejectedAllocation>, RgbLibError> {
+        Ok(self
+            ._get_wallet()
+            .list_rejected_allocations(online, asset_id)?
+            .into_iter()
+            .map(|a| a.into())
+            .collect())
+    }
+
     fn list_transactions(
         &self,
         online: Option<Online>,
@@ -2635,6 +2662,19 @@ impl MultisigWallet {
         self._get_wallet()
             .list_assets(filter_asset_schemas)
             .map(|a| a.into())
+    }
+
+    fn list_rejected_allocations(
+        &self,
+        online: Online,
+        asset_id: String,
+    ) -> Result<Vec<RejectedAllocation>, RgbLibError> {
+        Ok(self
+            ._get_wallet()
+            .list_rejected_allocations(online, asset_id)?
+            .into_iter()
+            .map(|a| a.into())
+            .collect())
     }
 
     fn list_transactions(

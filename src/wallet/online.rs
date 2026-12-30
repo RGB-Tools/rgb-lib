@@ -2271,6 +2271,87 @@ pub trait WalletOnline: WalletOffline {
         Ok(reject_list)
     }
 
+    fn list_rejected_allocations_impl(
+        &self,
+        txn: &DbTxn,
+        asset: DbAsset,
+    ) -> Result<Vec<RejectedAllocation>, Error> {
+        let contract_id = ContractId::from_str(&asset.id).expect("invalid contract ID");
+        let stock = self.rgb_stock(txn)?;
+        let Some(source) =
+            genesis_reject_list_source_validated(asset.schema, &stock.genesis(contract_id)?)?
+        else {
+            return Ok(vec![]);
+        };
+        let reject_list = self.reject_list(&source)?;
+
+        // the stock also holds pending allocations, so keep only those of a settled transfer
+        let db_data = txn.get_db_data(true)?;
+        let settled_batches: HashMap<i32, Option<String>> = db_data
+            .batch_transfers
+            .into_iter()
+            .filter(|b| b.status.settled())
+            .map(|b| (b.idx, b.txid))
+            .collect();
+        let settled_txids: HashMap<i32, &Option<String>> = db_data
+            .asset_transfers
+            .iter()
+            .filter(|t| t.asset_id.as_ref() == Some(&asset.id))
+            .filter_map(|t| Some((t.idx, settled_batches.get(&t.batch_transfer_idx)?)))
+            .collect();
+        let unspent_txos: HashMap<i32, Outpoint> = db_data
+            .txos
+            .iter()
+            .filter(|t| !t.spent)
+            .map(|t| (t.idx, t.outpoint()))
+            .collect();
+        let mut settled: HashMap<Outpoint, HashSet<(Assignment, Option<String>)>> = HashMap::new();
+        for c in db_data.colorings.iter().filter(|c| c.incoming()) {
+            if let Some(txid) = settled_txids.get(&c.asset_transfer_idx)
+                && let Some(outpoint) = unspent_txos.get(&c.txo_idx)
+            {
+                settled
+                    .entry(outpoint.clone())
+                    .or_default()
+                    .insert((c.assignment.clone(), (*txid).clone()));
+            }
+        }
+
+        let outpoints = settled.keys().cloned().map(OutPoint::from);
+        let mut held = HashMap::new();
+        for (seal, states) in stock.contract_assignments_for(contract_id, outpoints)? {
+            for (opout, state) in states {
+                held.insert(opout, (Outpoint::from(seal.to_outpoint()), state));
+            }
+        }
+        let (history, ops_dag, _) =
+            stock.transfer_with_dag(contract_id, held.keys().map(|o| o.op))?;
+        // the genesis has no TX
+        let mut txids = HashMap::new();
+        for wb in &history.bundles {
+            let txid = wb.witness_id().to_string();
+            for kt in wb.bundle.known_transitions.iter() {
+                txids.insert(kt.opid, txid.clone());
+            }
+        }
+
+        let opouts = held.keys().copied().collect();
+        Ok(rejected_opouts(&ops_dag, &reject_list, &opouts)?
+            .into_iter()
+            .filter_map(|opout| {
+                let (outpoint, state) = &held[&opout];
+                let assignment = Assignment::from_opout_and_state(opout, state);
+                let source = (assignment, txids.get(&opout.op).cloned());
+                settled[outpoint]
+                    .contains(&source)
+                    .then(|| RejectedAllocation {
+                        outpoint: outpoint.clone(),
+                        assignment: source.0,
+                    })
+            })
+            .collect())
+    }
+
     fn safe_height(&self, min_confirmations: u8) -> Result<u32, Error> {
         Ok(self
             .indexer()
@@ -9499,6 +9580,32 @@ pub trait RgbWalletOpsOnline: RgbWalletOpsOffline + WalletOnline {
         let estimation = self.get_fee_estimation_impl(blocks)?;
         info!(self.logger(), "Get fee estimation completed");
         Ok(estimation)
+    }
+
+    /// List the settled allocations of the asset with the given `asset_id` that its reject list
+    /// rejects.
+    ///
+    /// These allocations can't be sent, but an operation spending their UTXO moves them to change.
+    /// Balances still count them. The inputs of an operation waiting for confirmations are left out.
+    ///
+    /// An asset with no reject list returns an empty list. A reject list that can't be read returns
+    /// an error.
+    fn list_rejected_allocations(
+        &self,
+        online: Online,
+        asset_id: String,
+    ) -> Result<Vec<RejectedAllocation>, Error> {
+        info!(
+            self.logger(),
+            "Listing rejected allocations for asset '{}'...", asset_id
+        );
+        self.check_online(online)?;
+        let txn = self.database().begin_transaction()?;
+        let asset = txn.check_asset_exists(asset_id)?;
+        let allocations = self.list_rejected_allocations_impl(&txn, asset)?;
+        txn.commit()?;
+        info!(self.logger(), "List rejected allocations completed");
+        Ok(allocations)
     }
 
     /// Update pending RGB transfers, based on their current status, and return a

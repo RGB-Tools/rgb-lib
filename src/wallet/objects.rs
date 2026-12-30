@@ -1604,6 +1604,17 @@ impl From<LocalRgbAllocation> for RgbAllocation {
     }
 }
 
+/// An RGB allocation the reject list of its asset rejects.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[cfg_attr(feature = "camel_case", serde(rename_all = "camelCase"))]
+#[cfg(feature = "_online")]
+pub struct RejectedAllocation {
+    /// Outpoint of the UTXO holding the allocation
+    pub outpoint: Outpoint,
+    /// RGB assignment
+    pub assignment: Assignment,
+}
+
 // ────────────────────────────────────────────────────────────
 // Transactions
 // ────────────────────────────────────────────────────────────

@@ -841,6 +841,17 @@ impl<'txn> RgbStock<'txn> {
             .map_err(Error::from)
     }
 
+    #[cfg(feature = "_online")]
+    pub(crate) fn transfer_with_dag(
+        &self,
+        contract_id: ContractId,
+        opids: impl IntoIterator<Item = OpId>,
+    ) -> Result<(RgbTransfer, OpsDag, RetrievedSpvProofs), Error> {
+        self.stock
+            .transfer_with_dag(contract_id, [], [], opids, None, None)
+            .map_err(Error::from)
+    }
+
     pub(crate) fn transfer_from_fascia(
         &self,
         contract_id: ContractId,
