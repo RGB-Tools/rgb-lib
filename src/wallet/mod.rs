@@ -51,7 +51,8 @@ pub use objects::{
 pub use objects::{
     BurnBeginResult, BurnDetails, EvmChain, InflateBeginResult, InflateDetails, LinkBeginResult,
     LinkDetails, MintBeginResult, MintDetails, OnlineOptions, OperationResult, RefreshFilter,
-    RefreshResult, RefreshTransferStatus, RefreshedTransfer, SendBeginResult, SendDetails,
+    RefreshResult, RefreshTransferStatus, RefreshedTransfer, RejectedAllocation, SendBeginResult,
+    SendDetails,
 };
 pub use offline::RgbWalletOpsOffline;
 #[cfg(feature = "_online")]

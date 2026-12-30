@@ -633,6 +633,11 @@ dictionary RgbAllocation {
   boolean settled;
 };
 
+dictionary RejectedAllocation {
+  Outpoint outpoint;
+  Assignment assignment;
+};
+
 [Remote]
 dictionary TransferTransportEndpoint {
   string endpoint;
@@ -1352,6 +1357,9 @@ interface Wallet {
   Assets list_assets(sequence<AssetSchema> filter_asset_schemas);
 
   [Throws=RgbLibError]
+  sequence<RejectedAllocation> list_rejected_allocations(Online online, string asset_id);
+
+  [Throws=RgbLibError]
   sequence<Transaction> list_transactions(Online? online, boolean skip_sync);
 
   [Throws=RgbLibError]
@@ -1533,6 +1541,9 @@ interface MultisigWallet {
 
   [Throws=RgbLibError]
   Assets list_assets(sequence<AssetSchema> filter_asset_schemas);
+
+  [Throws=RgbLibError]
+  sequence<RejectedAllocation> list_rejected_allocations(Online online, string asset_id);
 
   [Throws=RgbLibError]
   sequence<Transaction> list_transactions(Online? online, boolean skip_sync);

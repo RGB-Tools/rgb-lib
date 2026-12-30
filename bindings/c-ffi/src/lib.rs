@@ -591,6 +591,15 @@ pub extern "C" fn rgblib_list_assets(
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn rgblib_list_rejected_allocations(
+    wallet: &COpaqueStruct,
+    online: *const c_char,
+    asset_id: *const c_char,
+) -> CResultString {
+    list_rejected_allocations(wallet, online, asset_id).into()
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn rgblib_list_transactions(
     wallet: &COpaqueStruct,
     online: *const c_char,

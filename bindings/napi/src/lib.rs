@@ -55,7 +55,8 @@ use rgb_lib::{
         RecipientInfo as RgbLibRecipientInfo, RecipientType as RgbLibRecipientType,
         RefreshFilter as RgbLibRefreshFilter, RefreshResult as RgbLibRefreshResult,
         RefreshTransferStatus as RgbLibRefreshTransferStatus,
-        RefreshedTransfer as RgbLibRefreshedTransfer, RgbAllocation as RgbLibRgbAllocation,
+        RefreshedTransfer as RgbLibRefreshedTransfer,
+        RejectedAllocation as RgbLibRejectedAllocation, RgbAllocation as RgbLibRgbAllocation,
         RgbWalletOpsOffline, RgbWalletOpsOnline, SendBeginResult as RgbLibSendBeginResult,
         SendDetails as RgbLibSendDetails, SinglesigKeys as RgbLibSinglesigKeys,
         SyncOptions as RgbLibSyncOptions, SyncStrategy as RgbLibSyncStrategy, Token as RgbLibToken,
@@ -1937,6 +1938,24 @@ impl TryFrom<RgbLibRgbAllocation> for RgbAllocation {
             asset_id: a.asset_id,
             assignment: to_value(a.assignment)?,
             settled: a.settled,
+        })
+    }
+}
+
+/// See docs at https://docs.rs/rgb-lib and select the correct version.
+#[napi(object, use_nullable = true)]
+pub struct RejectedAllocation {
+    pub outpoint: Outpoint,
+    #[napi(ts_type = "Assignment")]
+    pub assignment: JsonValue,
+}
+
+impl TryFrom<RgbLibRejectedAllocation> for RejectedAllocation {
+    type Error = napi::Error<String>;
+    fn try_from(a: RgbLibRejectedAllocation) -> Result<Self> {
+        Ok(RejectedAllocation {
+            outpoint: a.outpoint.into(),
+            assignment: to_value(a.assignment)?,
         })
     }
 }
@@ -4238,6 +4257,22 @@ impl Wallet {
 
     /// See docs at https://docs.rs/rgb-lib and select the correct version.
     #[napi]
+    pub fn list_rejected_allocations(
+        &self,
+        env: &Env,
+        online: Online,
+        asset_id: String,
+    ) -> napi::Result<AsyncBlock<Outcome<Vec<RejectedAllocation>>>> {
+        run_wallet(env, &self.inner, move |wallet| {
+            wallet
+                .list_rejected_allocations(online.try_into()?, asset_id)
+                .map_err(map_rgb_lib_err)
+                .and_then(|r| r.into_iter().map(RejectedAllocation::try_from).collect())
+        })
+    }
+
+    /// See docs at https://docs.rs/rgb-lib and select the correct version.
+    #[napi]
     pub fn list_transactions(
         &self,
         env: &Env,
@@ -5304,6 +5339,22 @@ impl MultisigWallet {
                 .list_assets(filter_asset_schemas.into_iter().map(Into::into).collect())
                 .map_err(map_rgb_lib_err)?
                 .try_into()
+        })
+    }
+
+    /// See docs at https://docs.rs/rgb-lib and select the correct version.
+    #[napi]
+    pub fn list_rejected_allocations(
+        &self,
+        env: &Env,
+        online: Online,
+        asset_id: String,
+    ) -> napi::Result<AsyncBlock<Outcome<Vec<RejectedAllocation>>>> {
+        run_wallet(env, &self.inner, move |wallet| {
+            wallet
+                .list_rejected_allocations(online.try_into()?, asset_id)
+                .map_err(map_rgb_lib_err)
+                .and_then(|r| r.into_iter().map(RejectedAllocation::try_from).collect())
         })
     }
 

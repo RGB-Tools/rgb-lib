@@ -777,6 +777,8 @@ mod link;
 mod list_assets;
 #[cfg(feature = "electrum")]
 mod list_pending_vanilla_txs;
+#[cfg(feature = "electrum")]
+mod list_rejected_allocations;
 #[cfg(any(feature = "bitcoind", feature = "electrum"))]
 mod list_transactions;
 mod list_transfers;
